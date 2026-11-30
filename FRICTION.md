@@ -527,7 +527,7 @@ Written against 0.116.0, the first numeric library: `Matrix<F>` and
 `nn`'s layers, trained on MNIST by t-mnist from a linear model to a
 residual network, beside Rust and PyTorch.
 
-## A concrete matrix can't lend its values and keep its shape — gap
+## A concrete matrix can't lend its values and keep its shape — fixed in 0.117.0
 
 `impl Matrix { fn as_mut_slice(&mut self) -> &mut [f32] ensures
 self.rows() == old(self.rows()) }`, of a `Matrix` of `f32`s, is refused:
@@ -538,7 +538,9 @@ parametricity: `width()` is free in `T`, so what's written through a
 can't change `rows` either, as it writes only `f32`s and `rows` is a
 `usize` field: framing by the types a borrow can write would cover any
 concrete container. `Matrix<F>` is generic for it (and for `f64` gradient
-checks, which wanted it anyway).
+checks, which wanted it anyway). t 0.117.0 frames a lend by the types it
+writes (step 109), so a concrete one would say it too; `Matrix<F>` stays
+generic, for `f64`.
 
 ## `B: Layer<Num = A::Num>` — gap
 
@@ -557,7 +559,7 @@ equalities), and a measure of an impl with such a bound wasn't found in a
 signature's refinement ("`size` isn't a measure": signatures were read
 without their equalities). Both fixed in t 0.116.1.
 
-## A struct's invariant can't survive lending its field to its own method — gap
+## A struct's invariant can't survive lending its field to its own method — fixed in 0.117.0
 
 `Seq { a: A, b: { b: B | b.inputs() == a.outputs() } }`, then
 `self.b.forward(h)`: "can't prove `b.inputs() == a.outputs()` of what
@@ -569,7 +571,10 @@ not where it is (the refined instantiation of `Self`). So `Seq::new` asks
 for the fit, the struct doesn't keep it, and `forward` compares the widths
 again, which never fails. The whole model's fit is still checked where
 it's made: `Seq::new` chains of LeNet and a residual net prove from
-literal sizes.
+literal sizes. Since t 0.117.0 (step 109) a place lent straight to a
+call-scoped `&mut X` is proved again after the call whatever `X` is: `Seq`
+and `Residual` keep their fit as their fields' refinements, and the
+checks that compared the widths again are gone.
 
 ## Three unknowns in a product — unsure
 
@@ -591,13 +596,16 @@ kernel's and padded input's sizes (`o.h() + kernel.h() == padded.h() +
 `nn` has no implicit panic. The checks left are explicit, of
 configuration (`a kernel that doesn't fit`).
 
-## Equal factors, equal products — gap
+## Equal factors, equal products — fixed in 0.117.0
 
 From `z.rows() == o.c()` and `z.cols() == o.pixels()`, the checker doesn't
 get `z.rows() * z.cols() == o.c() * o.pixels()` (a slice's length against
 a row's), and from `rows == n * p` it doesn't get `rows * c == n * (p *
 c)`. So a convolution's output is copied after an explicit length check,
-and its gradient taken apart with `reshape`, which checks the count.
+and its gradient taken apart with `reshape`, which checks the count. The
+first was a chain of equalities longer than the logic's lemmas went: t
+0.117.0 compares products as monomials (step 109), and the length check
+is gone.
 
 ## A local's facts in a `for` loop — unsure
 
