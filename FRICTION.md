@@ -15,7 +15,7 @@ for them.
 Written against `t` 0.40.0; updated for 0.41.0, 0.42.0 and 0.43.0; the
 grid's entries against 0.67.0, updated to 0.70.0; the heap's and the
 graph's against 0.74.0, updated to 0.75.0; `rand`'s and `term`'s against
-0.77.0.
+0.77.0; `matrix`'s and `nn`'s against 0.116.0, for MNIST (t-mnist).
 
 ## Looking up `String` keys by `&str` — unsure
 
@@ -520,3 +520,119 @@ values works, as `free_with` uses them up.
 - `add_node`'s result says it's a node, and its `ensures` that there's
   one more: a dependent builds a graph with no checks, and `add_edge`
   takes the numbers `add_node` gave.
+
+# Matrices and neural networks
+
+Written against 0.116.0, the first numeric library: `Matrix<F>` and
+`nn`'s layers, trained on MNIST by t-mnist from a linear model to a
+residual network, beside Rust and PyTorch.
+
+## A concrete matrix can't lend its values and keep its shape — gap
+
+`impl Matrix { fn as_mut_slice(&mut self) -> &mut [f32] ensures
+self.rows() == old(self.rows()) }`, of a `Matrix` of `f32`s, is refused:
+"`ensures` can't name `self` at return: the borrow it's lent can outlive
+the call". `Grid<T>`'s `cells_mut` is the same and is accepted, by
+parametricity: `width()` is free in `T`, so what's written through a
+`&mut [T]` can't change it (lemma L2 of docs/59-lends.md). A `&mut [f32]`
+can't change `rows` either, as it writes only `f32`s and `rows` is a
+`usize` field: framing by the types a borrow can write would cover any
+concrete container. `Matrix<F>` is generic for it (and for `f64` gradient
+checks, which wanted it anyway).
+
+## `B: Layer<Num = A::Num>` — gap
+
+`struct Seq<A: Layer, B: Layer<Num = A::Num>>` says "an equality bound can
+only say a projection is a type without projections in it (for now)". So
+`Seq` takes the float's type as a parameter of its own, `Seq<F, A:
+Layer<Num = F>, B: Layer<Num = F>>`, and a model's type says `f32` at every
+level: `Seq<f32, Linear<f32>, Seq<f32, Relu<f32>, Linear<f32>>>`.
+
+## Equality bounds on a type parameter — fixed in 0.116.1
+
+With that workaround, two checker bugs: an inherent `impl<F, T: Tr<N = F>>
+W<F, T>` of a `struct W<F, T: Tr<N = F>>` said "`W` needs `T::N` to be
+`F`, and nothing says it is" (the header was checked under another item's
+equalities), and a measure of an impl with such a bound wasn't found in a
+signature's refinement ("`size` isn't a measure": signatures were read
+without their equalities). Both fixed in t 0.116.1.
+
+## A struct's invariant can't survive lending its field to its own method — gap
+
+`Seq { a: A, b: { b: B | b.inputs() == a.outputs() } }`, then
+`self.b.forward(h)`: "can't prove `b.inputs() == a.outputs()` of what
+`forward` may write behind argument `1`: `Self: Layer` can make or change
+a value of it", though `forward` ensures `self.inputs() ==
+old(self.inputs())`. The receiver's own place is proved again after a call
+from the callee's postconditions where its type isn't a type parameter's,
+not where it is (the refined instantiation of `Self`). So `Seq::new` asks
+for the fit, the struct doesn't keep it, and `forward` compares the widths
+again, which never fails. The whole model's fit is still checked where
+it's made: `Seq::new` chains of LeNet and a residual net prove from
+literal sizes.
+
+## Three unknowns in a product — unsure
+
+"a refinement can multiply at most two unknowns: `h * w * c` multiplies
+three". So a convolution's constructor says `in_pixels() == h * w &&
+inputs() == c * in_pixels()`, a measure between, and the same of its
+output; callers still prove what they need. The decidable fragment is a
+design choice; naming the intermediate products is cheap.
+
+## Image indices — works, through a `Shape`
+
+`(ch * h + y) * w + x` over sizes known only at run time doesn't prove
+written out. A `Shape { h, w, c, pixels: { p | p == h * w }, size: { s | s
+== c * pixels } }` with `at(y, x) -> { p | p < pixels() }`, `index(ch, p)
+-> { i | i < size() }` and `plane(img, ch)` makes each step a product of
+two, the pattern `Grid` proves; with an invariant tying the output's,
+kernel's and padded input's sizes (`o.h() + kernel.h() == padded.h() +
+1`), every index in im2col and its inverse proves, `oy + ky` included, and
+`nn` has no implicit panic. The checks left are explicit, of
+configuration (`a kernel that doesn't fit`).
+
+## Equal factors, equal products — gap
+
+From `z.rows() == o.c()` and `z.cols() == o.pixels()`, the checker doesn't
+get `z.rows() * z.cols() == o.c() * o.pixels()` (a slice's length against
+a row's), and from `rows == n * p` it doesn't get `rows * c == n * (p *
+c)`. So a convolution's output is copied after an explicit length check,
+and its gradient taken apart with `reshape`, which checks the count.
+
+## A local's facts in a `for` loop — unsure
+
+A `Matrix` made before a loop and written in it (`patches.row_mut(..)`)
+loses what's known of its size, as `for` takes no `invariant`; giving the
+`let` a refined type (`let mut m: { m: Matrix<F> | m.rows() == r } =
+..`) keeps it, as a parameter's does. Natural once known; the message
+("facts from before this loop are not assumed") doesn't say it.
+
+## Formatting a panic's message — gap
+
+`panic` takes a `&str`, so a test that says which weight was wrong writes
+`panic(String::of(&f"weight {i}: {got}").as_str())`. An `f".."` isn't a
+`String` either: `String::of(&f"..")` makes one.
+
+## Floats — by design
+
+Floats aren't `Eq`, so two gradients are compared by `to_bits()`; a test
+that wants closeness writes its own.
+
+## `List::filled` was slow — fixed in 0.116.1
+
+Each `Matrix::zeros` pushed its values, a capacity check and a store of
+the length each: a third of a convolutional network's training. Written
+straight into the buffer since 0.116.1.
+
+## Speed — works, mostly
+
+- T and Rust, the same algorithm written the same way, give the same bits
+  on every epoch of every model; T is as fast as Rust (t-mnist's README).
+- The first layout, channels last (HWC), made every product's inner loop
+  as long as a convolution's channels, 6 or 16: 22.8 s an epoch of LeNet.
+  Channels first (CHW, PyTorch's) runs them along the pixels.
+- `axpy4`, four `k`s of a product at a time, the same additions in the
+  same order, so the same bits: a fifth off LeNet's epoch.
+- Profiling took `T_LANG_CFLAGS=-pg` and gprof: a compiled T program's
+  functions keep their names (`f_mul_add_f32`), which made it easy.
+
