@@ -3,8 +3,9 @@
 Libraries for [T](https://github.com/lkurcak/t-lang). Each is a package in
 a directory of its own, which a dependent names as its `subdirectory`.
 There's a hash map in `hashmap/`, a grid in `grid/`, a binary heap in
-`heap/`, a directed graph in `graph/`, random numbers in `rand/`, and a
-terminal's keys and other screen in `term/`. It's also an experiment: what writing a library's
+`heap/`, a directed graph in `graph/`, random numbers in `rand/`, a
+terminal's keys and other screen in `term/`, matrices of floats in
+`matrix/`, and neural networks in `nn/`. It's also an experiment: what writing a library's
 interface in T is like. What got in the way is in
 [FRICTION.md](FRICTION.md).
 
@@ -202,3 +203,45 @@ Needs `std`, for the terminal. Nothing in it panics.
 dependent by path whose `#[test]`s use the package as any dependent
 would. CI installs a pinned `t`
 release.
+
+## Matrices and neural networks
+
+```toml
+matrix = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "matrix" }
+nn = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "nn" }
+```
+
+```text
+use nn::dense::{Linear, Relu};
+use nn::loss::softmax_cross_entropy;
+use nn::{Layer, Seq};
+
+let mut rng = Rng::new(1);
+let l1 = Linear::new(784, 128, &mut rng);
+let l2 = Linear::new(128, 10, &mut rng);
+let mut net = Seq::new(l1, Seq::new(Relu::new(128), l2));   // refused if the widths don't fit
+let z = net.forward(x);                                     // x: Matrix<f32>, a row an example
+let (loss, dz) = softmax_cross_entropy(&z, labels);
+net.learn(dz);                                              // each weight's gradient
+net.step(0.1);                                              // and a step down it
+```
+
+- `Matrix<F>`, `F` a float's type: `rows` by `cols`, row by row; `mul`
+  (`a b`), `mul_tn` (`aᵀ b`), `mul_nt` (`a bᵀ`) and their `_add`s, whose
+  shapes are in their types; `transpose`, `reshape`, `row`, `add_row`,
+  `sum_rows`, `argmax`. Every element of a product is a sum in order, `k`
+  from 0 up, so it's the same to the bit everywhere; the loops run `i`,
+  `k`, `j`, four `k`s at a time, so a C compiler does several `j`s at once
+  without changing a sum.
+- `nn`: the `Layer` trait, with measures `inputs()` and `outputs()` in the
+  contracts of `forward`, `backward` and `learn`; `Seq` and `Residual`,
+  models as types (T has no trait objects); `dense::Linear` and `Relu`;
+  `conv::Conv2d` (im2col, images laid out as PyTorch's), `MaxPool2d`,
+  `MeanPool`, and `Shape`, whose invariants prove an image's indices;
+  `loss::softmax_cross_entropy`; weights drawn as PyTorch's are, or as
+  Kaiming He's (`Conv2d::he`), from `rand`.
+
+[t-mnist](https://github.com/lkurcak/t-mnist) trains them on MNIST, beside
+the same algorithm in Rust (the same bits) and PyTorch. `nn/tests/lib.t`
+checks every layer's backward pass against central differences, in `f64`.
+
