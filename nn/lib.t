@@ -93,13 +93,13 @@ export trait Layer {
 
 /// Layer `a`, then layer `b` on what `a` made.
 ///
-/// `new` asks for `b.inputs() == a.outputs()`, so a model whose layers
-/// don't fit is refused where it's made. The struct doesn't keep that as
-/// its fields' refinement, as T can't yet lend `b` to its own `forward`
-/// under it, so `forward` and `backward` compare the widths again, which
-/// never fails.
+/// `b` takes rows as wide as `a` makes, which the struct keeps: a model
+/// whose layers don't fit is refused where it's made.
 #[derive(Discard where A: Discard, B: Discard)]
-export struct Seq<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> { a: A, b: B }
+export struct Seq<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> {
+    a: A,
+    b: { b: B | b.inputs() == a.outputs() },
+}
 
 impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Seq<F, A, B> {
     /// `a`, then `b`, which takes rows as wide as `a` makes.
@@ -133,9 +133,6 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
     with {alloc, panic}
     {
         let h = self.a.forward(x);
-        if h.cols() != self.b.inputs() {
-            panic("a `Seq` whose layers don't fit");
-        }
         self.b.forward(h)
     }
 
@@ -146,17 +143,11 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
     with {alloc, panic}
     {
         let dh = self.b.backward(dy);
-        if dh.cols() != self.a.outputs() {
-            panic("a `Seq` whose layers don't fit");
-        }
         self.a.backward(dh)
     }
 
     fn learn(&mut self, dy: { dy: Matrix<F> | dy.cols() == self.outputs() }) with {alloc, panic} {
         let dh = self.b.backward(dy);
-        if dh.cols() != self.a.outputs() {
-            panic("a `Seq` whose layers don't fit");
-        }
         self.a.learn(dh);
     }
 
@@ -169,10 +160,9 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
 /// `x` plus what layer `a` makes of it, as a residual network's block
 /// does: `a`'s gradient flows through it, and around it unchanged.
 ///
-/// `new` asks for an `a` as wide out as in, which the struct doesn't keep
-/// as a refinement, as `Seq` doesn't.
+/// `a` makes rows as wide as it takes, which the struct keeps.
 #[derive(Discard where A: Discard)]
-export struct Residual<A: Layer> { a: A }
+export struct Residual<A: Layer> { a: { a: A | a.outputs() == a.inputs() } }
 
 impl<A: Layer> Residual<A> {
     /// `x + a(x)`, of an `a` that makes rows as wide as it takes.
@@ -200,9 +190,6 @@ impl<A: Layer> Layer for Residual<A> {
     {
         let skip = x.copy();
         let mut y = self.a.forward(x);
-        if y.cols() != skip.cols() {
-            panic("a `Residual` of a layer that changes the width");
-        }
         add(y.as_mut_slice(), skip.as_slice());
         y
     }
@@ -213,9 +200,6 @@ impl<A: Layer> Layer for Residual<A> {
     ) -> { dx: Matrix<A::Num> | dx.rows() == dy.rows() && dx.cols() == old(self.inputs()) }
     with {alloc, panic}
     {
-        if self.a.outputs() != self.a.inputs() {
-            panic("a `Residual` of a layer that changes the width");
-        }
         let mut dx = self.a.backward(dy.copy());
         add(dx.as_mut_slice(), dy.as_slice());
         dx

@@ -393,9 +393,6 @@ impl<F: Float> Layer for Conv2d<F> {
                 }
             }
             let (zs, row) = (z.as_slice(), y.row_mut(n));
-            if zs.len() != row.len() {
-                panic("a convolution's output of another size");
-            }
             row.copy_from_slice(zs);
             self.patches.push(p);
         }
