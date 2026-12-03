@@ -1,11 +1,66 @@
 //! Uses the GPU as a dependent would: a vector added, a matrix product
 //! the same to the bit as `matrix::mul`'s, which adds in the same order,
-//! and what a launch refuses. They need an NVIDIA GPU and its driver, so CI,
-//! which has neither, only checks them: `t test cuda/tests/lib.t` runs them.
+//! each in PTX by hand and in T, T's math functions the same on the GPU as
+//! on the CPU, and what a launch refuses. They need an NVIDIA GPU and its
+//! driver, so CI, which has neither, only checks them: `t test
+//! cuda/tests/lib.t` runs them.
 
 use cuda::{Arg, Buffer, Context, Device, Error, Function, Module};
+use core::num::{checked_add, checked_mul};
 use matrix::{Matrix, mul};
 use rand::Rng;
+
+/// `c = a + b`, of a thread's own elements.
+#[kernel]
+fn add(_: usize, c: &mut f32, a: &f32, b: &f32) with {} {
+    *c = *a + *b;
+}
+
+/// Element `i` of `a b`, `a` `m` by `k` and `b` `k` by `n`, row by row:
+/// `a[row][kk] * b[kk][col]` added to 0, `kk` from 0 up, each product
+/// rounded, then each sum, as `matrix::mul` does. What a launch passes it
+/// is checked here: past a row of `a`, or a column of `b`, it leaves `c` as
+/// it is.
+#[kernel]
+fn product(i: usize, c: &mut f32, a: &[f32], b: &[f32], k: usize, n: usize) with {} {
+    if n == 0 {
+        return;
+    }
+    let (row, col) = (i / n, i % n);
+    let Some(first) = checked_mul(row, k) else {
+        return;
+    };
+    if first > a.len() || a.len() - first < k {
+        return;
+    }
+    let mut s = 0.0f32;
+    let mut at = col;
+    for kk in 0..k {
+        if at >= b.len() {
+            return;
+        }
+        s = s + a[first + kk] * b[at];
+        let Some(next) = checked_add(at, n) else {
+            return;
+        };
+        at = next;
+    }
+    *c = s;
+}
+
+/// Some of T's math functions of `x`, correctly rounded, in `f64`.
+#[kernel]
+fn math64(_: usize, out: &mut [f64; 8], x: &f64) with {} {
+    let x = *x;
+    *out = [x.exp(), x.ln(), x.sin(), x.cos(), x.tanh(), x.cbrt(), x.atan(), x.pow(1.5)];
+}
+
+/// The same, in `f32`.
+#[kernel]
+fn math32(_: usize, out: &mut [f32; 8], x: &f32) with {} {
+    let x = *x;
+    *out = [x.exp(), x.ln(), x.sin(), x.cos(), x.tanh(), x.cbrt(), x.atan(), x.pow(1.5)];
+}
 
 /// `c[i] = a[i] + b[i]`, for each `i < n`, a thread each.
 const VADD: core::ffi::CStr = c"
@@ -169,7 +224,7 @@ fn vectors_add() -> Result<(), Error> {
     let b = Buffer::from_slice(&ctx, ys.as_slice())?;
     let c: Buffer<f32> = Buffer::zeros(&ctx, 1000)?;
     let n = 1000u32;
-    vadd.launch((4, 1, 1), (256, 1, 1), &[a.arg(), b.arg(), c.arg(), Arg::of(&n)])?;
+    vadd.launch((4, 1, 1), (256, 1, 1), &[a.address(), b.address(), c.address(), Arg::of(&n)])?;
     let mut zs = [0.0f32; 1000];
     c.copy_to(zs.as_mut_slice())?;
     for i in 0..1000 {
@@ -195,7 +250,14 @@ fn same_product(
     let gb = Buffer::from_slice(ctx, b.as_slice())?;
     let gc: Buffer<f32> = Buffer::zeros(ctx, m * n)?;
     let (m32, n32, k32) = (m as u32, n as u32, k as u32);
-    let args = [ga.arg(), gb.arg(), gc.arg(), Arg::of(&m32), Arg::of(&n32), Arg::of(&k32)];
+    let args = [
+        ga.address(),
+        gb.address(),
+        gc.address(),
+        Arg::of(&m32),
+        Arg::of(&n32),
+        Arg::of(&k32),
+    ];
     matmul.launch((n32 / 16 + 1, m32 / 16 + 1, 1), (16, 16, 1), args.as_slice())?;
     let mut got: Matrix<f32> = Matrix::zeros(m, n);
     gc.copy_to(got.as_mut_slice())?;
@@ -228,7 +290,7 @@ fn doubled(ctx: &Context, module: &Module<'_>) -> Result<f32, Error> {
     let xs = [1.0f32, 2.0, 3.0];
     let a = Buffer::from_slice(ctx, xs.as_slice())?;
     let n = 3u32;
-    vadd.launch((1, 1, 1), (32, 1, 1), &[a.arg(), a.arg(), a.arg(), Arg::of(&n)])?;
+    vadd.launch((1, 1, 1), (32, 1, 1), &[a.address(), a.address(), a.address(), Arg::of(&n)])?;
     let mut ys = [0.0f32; 3];
     a.copy_to(ys.as_mut_slice())?;
     Ok(ys[0] + ys[1] + ys[2])
@@ -258,13 +320,17 @@ fn launches_check_their_arguments() -> Result<(), Error> {
     let a: Buffer<f32> = Buffer::zeros(&ctx, 4)?;
     let n = 4u32;
     // Three of four.
-    let few = vadd.launch((1, 1, 1), (4, 1, 1), &[a.arg(), a.arg(), a.arg()]);
+    let few = vadd.launch((1, 1, 1), (4, 1, 1), &[a.address(), a.address(), a.address()]);
     assert(few == Err(Error::Arguments));
     // A `u64` where it takes a `u32`.
     let wide = 4u64;
-    let big = vadd.launch((1, 1, 1), (4, 1, 1), &[a.arg(), a.arg(), a.arg(), Arg::of(&wide)]);
+    let big = vadd.launch(
+        (1, 1, 1),
+        (4, 1, 1),
+        &[a.address(), a.address(), a.address(), Arg::of(&wide)],
+    );
     assert(big == Err(Error::Arguments));
-    vadd.launch((1, 1, 1), (4, 1, 1), &[a.arg(), a.arg(), a.arg(), Arg::of(&n)])?;
+    vadd.launch((1, 1, 1), (4, 1, 1), &[a.address(), a.address(), a.address(), Arg::of(&n)])?;
     ctx.synchronize()
 }
 
@@ -279,6 +345,119 @@ fn bad_ptx_is_an_error() -> Result<(), Error> {
             assert(b.name() == "CUDA_ERROR_INVALID_PTX");
         },
         _ => assert(false),
+    }
+    Ok(())
+}
+
+#[test]
+fn kernels_of_ts_add() -> Result<(), Error> {
+    let ctx = Context::new(Device::get(0)?)?;
+    let module = Module::load(&ctx, core::gpu::ptx())?;
+    let add = module.function(c"add")?;
+    assert(add.params() == 3);
+    let mut xs = [0.0f32; 1000];
+    let mut ys = [0.0f32; 1000];
+    for i in 0..1000 {
+        xs[i] = i as f32;
+        ys[i] = 0.25 * i as f32;
+    }
+    let a = Buffer::from_slice(&ctx, xs.as_slice())?;
+    let b = Buffer::from_slice(&ctx, ys.as_slice())?;
+    let mut c: Buffer<f32> = Buffer::zeros(&ctx, 1000)?;
+    add.run(1000, &[c.write(), a.read(), b.read()])?;
+    let mut zs = [0.0f32; 1000];
+    c.copy_to(zs.as_mut_slice())?;
+    for i in 0..1000 {
+        assert(zs[i] == xs[i] + ys[i]);
+    }
+    Ok(())
+}
+
+/// Whether `a b` by T's kernel `product` is `matrix::mul`'s, `a` `m` by `k`
+/// and `b` `k` by `n`, to the bit.
+fn same_product_of_ts(
+    rng: &mut Rng,
+    product: &Function<'_>,
+    ctx: &Context,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Result<bool, Error> {
+    let a = random(rng, m, k);
+    let b = random(rng, k, n);
+    let want = mul(&a, &b);
+    let ga = Buffer::from_slice(ctx, a.as_slice())?;
+    let gb = Buffer::from_slice(ctx, b.as_slice())?;
+    let mut gc: Buffer<f32> = Buffer::zeros(ctx, m * n)?;
+    product.run(m * n, &[gc.write(), ga.read(), gb.read(), Arg::of(&k), Arg::of(&n)])?;
+    let mut got: Matrix<f32> = Matrix::zeros(m, n);
+    gc.copy_to(got.as_mut_slice())?;
+    let (g, w) = (got.as_slice(), want.as_slice());
+    for i in 0..g.len() {
+        if g[i].to_bits() != w[i].to_bits() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+fn ts_products_are_the_cpus() -> Result<(), Error> {
+    let mut rng = Rng::new(114);
+    let ctx = Context::new(Device::get(0)?)?;
+    let module = Module::load(&ctx, core::gpu::ptx())?;
+    let product = module.function(c"product")?;
+    assert(same_product_of_ts(&mut rng, &product, &ctx, 37, 53, 29)?);
+    assert(same_product_of_ts(&mut rng, &product, &ctx, 1, 1, 1)?);
+    assert(same_product_of_ts(&mut rng, &product, &ctx, 1, 784, 128)?);
+    assert(same_product_of_ts(&mut rng, &product, &ctx, 200, 300, 70)?);
+    assert(same_product_of_ts(&mut rng, &product, &ctx, 64, 1, 250)?);
+    Ok(())
+}
+
+/// Whether `a` and `b` are the same float, a NaN being any NaN: which NaN
+/// arithmetic makes isn't said (docs/101-floats.md of t-lang).
+fn same64(a: f64, b: f64) -> bool { a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()) }
+
+fn same32(a: f32, b: f32) -> bool { a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()) }
+
+#[test]
+fn math_is_the_cpus() -> Result<(), Error> {
+    let ctx = Context::new(Device::get(0)?)?;
+    let module = Module::load(&ctx, core::gpu::ptx())?;
+    let (m64, m32) = (module.function(c"math64")?, module.function(c"math32")?);
+    let mut rng = Rng::new(7);
+    let mut xs = [0.0f64; 4096];
+    let mut ys = [0.0f32; 4096];
+    for i in 0..4096 {
+        // Every magnitude alike, from 2^-32 to 2^32, of either sign.
+        let e = (rng.u64() >> 58) as i32 - 32;
+        let m = (rng.u64() >> 11) as f64 / 9007199254740992.0 + 1.0;
+        let s = if rng.u64() % 2 == 0 { 1.0 } else { -1.0 };
+        xs[i] = s * m * 2.0f64.pow(e as f64);
+        let m32 = (rng.u64() >> 40) as f32 / 16777216.0 + 1.0;
+        ys[i] = s as f32 * m32 * 2.0f32.pow(e as f32);
+    }
+    let gx = Buffer::from_slice(&ctx, xs.as_slice())?;
+    let gy = Buffer::from_slice(&ctx, ys.as_slice())?;
+    let mut g64: Buffer<[f64; 8]> = Buffer::zeros(&ctx, 4096)?;
+    let mut g32: Buffer<[f32; 8]> = Buffer::zeros(&ctx, 4096)?;
+    m64.run(4096, &[g64.write(), gx.read()])?;
+    m32.run(4096, &[g32.write(), gy.read()])?;
+    let mut got64 = [[0.0f64; 8]; 4096];
+    let mut got32 = [[0.0f32; 8]; 4096];
+    g64.copy_to(got64.as_mut_slice())?;
+    g32.copy_to(got32.as_mut_slice())?;
+    // The same kernels, on the CPU: a loop over the indices.
+    for i in 0..4096 {
+        let mut want64 = [0.0f64; 8];
+        let mut want32 = [0.0f32; 8];
+        math64(i, &mut want64, &xs[i]);
+        math32(i, &mut want32, &ys[i]);
+        for j in 0..8 {
+            assert(same64(got64[i][j], want64[j]));
+            assert(same32(got32[i][j], want32[j]));
+        }
     }
     Ok(())
 }

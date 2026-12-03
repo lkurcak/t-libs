@@ -266,29 +266,39 @@ cuda = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", 
 ```text
 use cuda::{Arg, Buffer, Context, Device, Module};
 
+/// `c = a + b`, a thread for each element.
+#[kernel]
+fn add(_: usize, c: &mut f32, a: &f32, b: &f32) with {} { *c = *a + *b; }
+
 let ctx = Context::new(Device::get(0)?)?;             // current on this thread
-let module = Module::load(&ctx, PTX)?;                // PTX's text, a C string
-let vadd = module.function(c"vadd")?;
+let module = Module::load(&ctx, core::gpu::ptx())?;   // this package's kernels
+let add = module.function(c"add")?;
 let a = Buffer::from_slice(&ctx, xs)?;                // copies of xs, on the GPU
 let b = Buffer::from_slice(&ctx, ys)?;
 let mut c: Buffer<f32> = Buffer::zeros(&ctx, n)?;
-let n32 = n as u32;
-vadd.launch((n / 256 + 1, 1, 1), (256, 1, 1), &[a.arg(), b.arg(), c.arg(), Arg::of(&n32)])?;
+add.run(n, &[c.write(), a.read(), b.read()])?;        // a thread for each of n
 c.copy_to(zs)?;                                       // after the kernel ends
 ```
 
 CUDA's driver API, `libcuda`, which NVIDIA's driver installs: no toolkit.
 A kernel is PTX, NVIDIA's assembly language, which the driver compiles for
-the GPU it finds, written by hand or by a compiler of your own.
+the GPU it finds: a `#[kernel]` of T's, which `t build` compiles to PTX
+(t 0.122.0 and later, t-lang's docs/114-kernels.md, with a clang that has
+the NVPTX target), or PTX written by hand.
 
 - `Device`: `count`, `get`, `name`, `capability`.
 - `Context`, on a device, current on the thread that made it, which none
   of these leaves; `synchronize` waits for what was launched.
 - `Module`, loaded from PTX, and `Function`, a kernel of it, which knows
-  how many parameters it takes and how big each is.
+  how many parameters it takes and how big each is: `run(n, args)` runs a
+  kernel of T's for each index below `n`, and `launch(grid, block, args)`
+  any kernel, in the blocks and threads it's given.
 - `Buffer<T>`, `len` values in the GPU's memory, of any `Plain` type
   (t-lang's docs/113-plain.md): `zeros`, `from_slice`, `copy_from`,
-  `copy_to`, and `arg()`, its address, a kernel's argument.
+  `copy_to`; as a kernel's argument, `write()` and `read()` for a kernel
+  of T's, which takes a buffer as its address and length, and `address()`
+  for PTX by hand. `write()` borrows it mutably, so a launch can't also
+  pass it to be read.
 - `Arg::of(&x)`, any `Plain` value, a kernel's argument.
 - `Error`: a status of CUDA's, which `name` names, or a launch's
   arguments that aren't what its kernel takes.
@@ -305,4 +315,5 @@ Its tests need an NVIDIA GPU and its driver, so CI, which has neither,
 only checks it, and `tests/run.sh` runs them only where `libcuda` is.
 `cuda/tests/lib.t` adds vectors, refuses launches with the wrong
 arguments, and multiplies matrices, with PTX written to add in
-`matrix::mul`'s order, the same to the bit.
+`matrix::mul`'s order, and with a kernel of T's, both the same to the bit;
+and T's math functions, `exp` to `pow`, give the CPU's bits on the GPU.
