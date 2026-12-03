@@ -2,14 +2,22 @@
 //! kernels loaded from PTX, buffers of the GPU's memory, and launches.
 //!
 //! ```text
+//! #[kernel]
+//! fn add(_: usize, c: &mut f32, a: &f32, b: &f32) with {} { *c = *a + *b; }
+//!
 //! let ctx = Context::new(Device::get(0)?)?;
-//! let module = Module::load(&ctx, PTX)?;             // PTX's text, a `CStr`
+//! let module = Module::load(&ctx, core::gpu::ptx())?; // the package's kernels
 //! let add = module.function(c"add")?;
-//! let a = Buffer::from_slice(&ctx, xs)?;             // copies of the host's values
+//! let a = Buffer::from_slice(&ctx, xs)?;              // copies of the host's values
+//! let b = Buffer::from_slice(&ctx, ys)?;
 //! let mut c: Buffer<f32> = Buffer::zeros(&ctx, n)?;
-//! add.launch((n / 256, 1, 1), (256, 1, 1), &[a.arg(), c.arg(), Arg::of(&n)])?;
-//! c.copy_to(out)?;                                   // waits for the kernel
+//! add.run(n, &[c.write(), a.read(), b.read()])?;      // a thread for each of `n`
+//! c.copy_to(out)?;                                    // waits for the kernel
 //! ```
+//!
+//! A kernel is a function of T's, `#[kernel]`, which `t build` compiles to
+//! PTX (docs/114-kernels.md of t-lang), or PTX written by hand, launched
+//! with `launch`, given each buffer's `address()`.
 //!
 //! Nothing here is `unsafe` to use. A kernel reads and writes the GPU's
 //! memory, never the host's: what it writes reaches a program only through
@@ -313,6 +321,22 @@ impl<'m> Function<'m> {
     /// How many parameters it takes.
     export fn params(&self) -> usize { self.sizes.len() }
 
+    /// Runs it for each index below `n`, a kernel of T's, in blocks of 256
+    /// threads: given `args`, as `launch` is. A thread whose index is past
+    /// a buffer it's given an element of does nothing, so `n` is the length
+    /// of the shortest, or less. `Error::Arguments` if `n` needs more than
+    /// 2^31 - 1 blocks, the most a grid has.
+    export fn run(&self, n: usize, args: &[Arg<'_>]) -> Result<(), Error> with alloc {
+        let blocks = n / 256 + if n % 256 > 0 { 1 } else { 0 };
+        if blocks == 0 {
+            return Ok(());
+        }
+        if blocks > 2147483647 {
+            return Err(Error::Arguments);
+        }
+        self.launch((blocks as u32, 1, 1), (256, 1, 1), args)
+    }
+
     /// Runs it, in `grid` blocks of `block` threads each, in three
     /// dimensions, given `args`: as many as it has parameters, each as big
     /// as its parameter, which CUDA copies as it starts, or else
@@ -372,16 +396,34 @@ impl<'a> Arg<'a> {
 }
 
 /// `len` values of `T` in the GPU's memory, in a context: what a kernel
-/// reads and writes, by its address, `arg()`. Dropping it frees them.
-export struct Buffer<'c, T> { at: u64, len: usize, ctx: &'c Context }
+/// reads and writes. Dropping it frees them.
+export struct Buffer<'c, T> {
+    at: u64,
+    len: usize,
+    /// Its address and length, as a kernel of T's takes a buffer: a
+    /// slice's, `&[T]`, as T compiles one.
+    slice: [u64; 2],
+    ctx: &'c Context,
+}
 
 impl<'c, T> Buffer<'c, T> {
     /// How many values it has.
     #[measure]
     export fn len(&self) -> usize { self.len }
 
-    /// Its address, a kernel's argument.
-    export fn arg(&self) -> Arg<'_> { Arg::of(&self.at) }
+    /// Its address, a kernel's argument, for PTX written by hand.
+    export fn address(&self) -> Arg<'_> { Arg::of(&self.at) }
+
+    /// It, for a kernel of T's to read: a whole buffer, `&[T]`, or the
+    /// thread's own element, `&T`.
+    export fn read(&self) -> Arg<'_> { Arg::of(&self.slice) }
+
+    /// It, for a kernel of T's to write: the thread's own element, `&mut
+    /// T`. It's borrowed as long as the argument is, so no other argument
+    /// of the launch reads it.
+    export fn write(&mut self) -> Arg<'_> ensures self.len() == old(self.len()) {
+        Arg::of(&self.slice)
+    }
 }
 
 impl<'c, T: Plain> Buffer<'c, T> {
@@ -406,7 +448,8 @@ impl<'c, T: Plain> Buffer<'c, T> {
                 }
             }
         }
-        Ok(Buffer { at, len, ctx })
+        let slice = [at, len as u64];
+        Ok(Buffer { at, len, slice, ctx })
     }
 
     /// Copies of `src`'s values.
