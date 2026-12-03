@@ -1,7 +1,8 @@
 //! Uses the GPU as a dependent would: a vector added, a matrix product
 //! the same to the bit as `matrix::mul`'s, which adds in the same order,
 //! each in PTX by hand and in T, T's math functions the same on the GPU as
-//! on the CPU, and what a launch refuses. They need an NVIDIA GPU and its
+//! on the CPU, and what a launch refuses: of a kernel of T's, anything but
+//! a `Buffer` of its element type where it takes a buffer. They need an NVIDIA GPU and its
 //! driver, so CI, which has neither, only checks them: `t test
 //! cuda/tests/lib.t` runs them.
 
@@ -211,7 +212,9 @@ fn a_device() -> Result<(), Error> {
 #[test]
 fn vectors_add() -> Result<(), Error> {
     let ctx = Context::new(Device::get(0)?)?;
-    let module = Module::load(&ctx, VADD)?;
+    // SAFETY: `vadd` reads `n` floats at each of its first two addresses
+    // and writes as many at its third, each a buffer's of at least `n`.
+    let module = unsafe { Module::load_ptx(&ctx, VADD)? };
     let vadd = module.function(c"vadd")?;
     assert(vadd.params() == 4);
     let mut xs = [0.0f32; 1000];
@@ -274,7 +277,10 @@ fn same_product(
 fn products_are_the_cpus() -> Result<(), Error> {
     let mut rng = Rng::new(113);
     let ctx = Context::new(Device::get(0)?)?;
-    let module = Module::load(&ctx, MATMUL)?;
+    // SAFETY: `matmul` reads `m k` floats at its first address and `k n`
+    // at its second, and writes `m n` at its third, each a buffer's of as
+    // many.
+    let module = unsafe { Module::load_ptx(&ctx, MATMUL)? };
     let matmul = module.function(c"matmul")?;
     assert(same_product(&mut rng, &matmul, &ctx, 37, 53, 29)?);
     assert(same_product(&mut rng, &matmul, &ctx, 1, 1, 1)?);
@@ -304,8 +310,12 @@ fn contexts_are_each_their_own() -> Result<(), Error> {
     // and outlives it.
     let module = {
         let second = Context::new(d)?;
-        let m = Module::load(&first, VADD)?;
-        assert(doubled(&second, &Module::load(&second, VADD)?)? == 12.0);
+        // SAFETY: as in `vectors_add`: `doubled` gives `vadd` a buffer of
+        // three, and `n` 3.
+        let (m, other) = unsafe {
+            (Module::load_ptx(&first, VADD)?, Module::load_ptx(&second, VADD)?)
+        };
+        assert(doubled(&second, &other)? == 12.0);
         m
     };
     assert(doubled(&first, &module)? == 12.0);
@@ -315,7 +325,9 @@ fn contexts_are_each_their_own() -> Result<(), Error> {
 #[test]
 fn launches_check_their_arguments() -> Result<(), Error> {
     let ctx = Context::new(Device::get(0)?)?;
-    let module = Module::load(&ctx, VADD)?;
+    // SAFETY: as in `vectors_add`: each launch that runs gives `vadd`
+    // buffers of four, and `n` 4.
+    let module = unsafe { Module::load_ptx(&ctx, VADD)? };
     let vadd = module.function(c"vadd")?;
     let a: Buffer<f32> = Buffer::zeros(&ctx, 4)?;
     let n = 4u32;
@@ -337,8 +349,10 @@ fn launches_check_their_arguments() -> Result<(), Error> {
 #[test]
 fn bad_ptx_is_an_error() -> Result<(), Error> {
     let ctx = Context::new(Device::get(0)?)?;
-    let none = Module::load(&ctx, c"not PTX");
-    let wrong = Module::load(&ctx, BROKEN);
+    // SAFETY: neither loads, so no kernel of them runs.
+    let (none, wrong) = unsafe {
+        (Module::load_ptx(&ctx, c"not PTX"), Module::load_ptx(&ctx, BROKEN))
+    };
     match (none, wrong) {
         (Err(a), Err(b)) => {
             assert(a.name() == "CUDA_ERROR_INVALID_IMAGE");
@@ -370,6 +384,48 @@ fn kernels_of_ts_add() -> Result<(), Error> {
     for i in 0..1000 {
         assert(zs[i] == xs[i] + ys[i]);
     }
+    Ok(())
+}
+
+/// A kernel that writes `v` wherever its element is `mark`.
+#[kernel]
+fn smash(_: usize, o: &mut u64, mark: u64, v: u64) with {} {
+    if *o == mark {
+        *o = v;
+    }
+}
+
+#[test]
+fn kernels_of_ts_take_only_buffers_where_they_take_one() -> Result<(), Error> {
+    let ctx = Context::new(Device::get(0)?)?;
+    let module = Module::load(&ctx, core::gpu::ptx())?;
+    let smash = module.function(c"smash")?;
+    let add = module.function(c"add")?;
+    let mut words: Buffer<u64> = Buffer::zeros(&ctx, 4)?;
+    let mut floats: Buffer<f32> = Buffer::zeros(&ctx, 4)?;
+    let doubles: Buffer<f64> = Buffer::zeros(&ctx, 4)?;
+    let (mark, v) = (0u64, 7u64);
+    // An address and a length of the program's choosing, as a buffer's are
+    // passed: on a GPU that reaches the host's memory, the host's.
+    let fake = [0x1000u64, 4];
+    let forged = smash.run(4, &[Arg::of(&fake), Arg::of(&mark), Arg::of(&v)]);
+    assert(forged == Err(Error::Arguments));
+    // A buffer of `f32`s where it writes `u64`s: past its end.
+    let narrow = smash.run(4, &[floats.write(), Arg::of(&mark), Arg::of(&v)]);
+    assert(narrow == Err(Error::Arguments));
+    // A buffer to read where it writes.
+    let read = smash.run(4, &[words.read(), Arg::of(&mark), Arg::of(&v)]);
+    assert(read == Err(Error::Arguments));
+    // A buffer where it takes a value, and a value where it reads one.
+    let swapped = smash.run(4, &[words.write(), doubles.read(), Arg::of(&v)]);
+    assert(swapped == Err(Error::Arguments));
+    let x = 1.0f32;
+    let value = add.run(4, &[floats.write(), Arg::of(&x), Arg::of(&x)]);
+    assert(value == Err(Error::Arguments));
+    smash.run(4, &[words.write(), Arg::of(&mark), Arg::of(&v)])?;
+    let mut got = [0u64; 4];
+    words.copy_to(got.as_mut_slice())?;
+    assert(got == [7, 7, 7, 7]);
     Ok(())
 }
 

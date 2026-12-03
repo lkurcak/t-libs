@@ -16,15 +16,19 @@
 //! ```
 //!
 //! A kernel is a function of T's, `#[kernel]`, which `t build` compiles to
-//! PTX (docs/114-kernels.md of t-lang), or PTX written by hand, launched
-//! with `launch`, given each buffer's `address()`.
+//! PTX (docs/114-kernels.md of t-lang), or PTX written by hand, loaded by
+//! `load_ptx` and launched with `launch`, given each buffer's `address()`.
 //!
-//! Nothing here is `unsafe` to use. A kernel reads and writes the GPU's
-//! memory, never the host's: what it writes reaches a program only through
+//! A kernel of T's is safe to launch: `run` and `launch` check each
+//! argument against what `core::gpu::ptx()` says its parameter is, so a
+//! buffer it's given is a `Buffer` of its element type, as long as the
+//! buffer says, and a value is as big as the parameter. A kernel's own code
+//! touches nothing but what it's given (lemmas K1 and K6 of
+//! docs/114-kernels.md), and what it writes reaches a program only through
 //! `copy_to`, into `Plain` values, every pattern of whose bytes is one
-//! (docs/113-plain.md of t-lang). And `launch` checks its arguments against
-//! what the kernel says it takes, how many and how big each, so CUDA reads
-//! nothing of the host's but them.
+//! (docs/113-plain.md). PTX written by hand is `unsafe` to load: its code
+//! is as able as C's to write anywhere, and the GPU can reach the host's
+//! memory where the driver lets it, as HMM and ATS do.
 //!
 //! The package links `libcuda` (`links = ["cuda"]`), which NVIDIA's driver
 //! installs: no toolkit, no NVRTC. A kernel is PTX, NVIDIA's assembly
@@ -38,6 +42,7 @@ use alloc::list::List;
 use alloc::string::String;
 use core::ffi::{CStr, Ptr};
 use core::fmt::{Display, Write};
+use core::gpu::{Param, Ptx};
 use core::mem::{Plain, size_of};
 use core::num::checked_mul;
 
@@ -118,7 +123,9 @@ export enum Error {
     /// `name` says which.
     Cuda(i32),
     /// A launch's arguments aren't what its kernel takes: as many as its
-    /// parameters, each as big as its parameter.
+    /// parameters, each as big as its parameter, and, for a kernel of T's,
+    /// each a buffer where it takes one, to write or to read, of its
+    /// element type's size, and a value where it takes one.
     Arguments,
 }
 
@@ -257,23 +264,47 @@ impl Discard for Context {
     }
 }
 
-/// Kernels CUDA loaded from PTX, into a context.
-export struct Module<'c> { module: Ptr<CuModule>, ctx: &'c Context }
+/// Kernels CUDA loaded from PTX, into a context: a package's of T's,
+/// which know what they take, or PTX written by hand.
+export struct Module<'c> { module: Ptr<CuModule>, ctx: &'c Context, kernels: Option<Ptx> }
+
+/// A module of `text`, PTX, in `ctx`.
+fn load_text(ctx: Ptr<CuContext>, text: CStr) -> Result<Ptr<CuModule>, Error> {
+    enter(ctx)?;
+    let mut module = Ptr::null();
+    // SAFETY: `cuModuleLoadData` reads the text up to its 0, and writes the
+    // module's handle.
+    status(unsafe { cuModuleLoadData(&mut module, text) })?;
+    Ok(module)
+}
 
 impl<'c> Module<'c> {
-    /// The kernels of `ptx`, PTX's text, which the driver compiles for the
-    /// GPU: `Err` if it can't.
-    export fn load(ctx: &'c Context, ptx: CStr) -> Result<Module<'c>, Error> {
-        enter(ctx.ctx)?;
-        let mut module = Ptr::null();
-        // SAFETY: `cuModuleLoadData` reads the text up to its 0, and writes
-        // the module's handle.
-        status(unsafe { cuModuleLoadData(&mut module, ptx) })?;
-        Ok(Module { module, ctx })
+    /// A package's kernels of T's, `core::gpu::ptx()`, which the driver
+    /// compiles for the GPU: `Err` if it can't. Each is launched given what
+    /// the compiler says it takes, and only that.
+    export fn load(ctx: &'c Context, ptx: Ptx) -> Result<Module<'c>, Error> {
+        let module = load_text(ctx.ctx, ptx.text())?;
+        Ok(Module { module, ctx, kernels: Some(ptx) })
+    }
+
+    /// The kernels of `ptx`, PTX's text, written by hand, which the driver
+    /// compiles for the GPU: `Err` if it can't. A launch of one checks only
+    /// how many arguments it's given, and how big each is.
+    ///
+    /// # Safety
+    ///
+    /// Each of its kernels reads and writes only the GPU's memory of the
+    /// buffers it's launched with, their `address()`es, within them,
+    /// whatever else it's given. PTX's code can write anywhere the GPU
+    /// reaches, which is the host's memory too where the driver lets it, as
+    /// HMM and ATS do.
+    export fn load_ptx(ctx: &'c Context, ptx: CStr) -> Result<Module<'c>, Error> with unsafe {
+        let module = load_text(ctx.ctx, ptx)?;
+        Ok(Module { module, ctx, kernels: None })
     }
 
     /// The kernel called `name`, which knows how many parameters it takes,
-    /// and how big each is.
+    /// and how big each is; and, of a kernel of T's, what each is.
     export fn function(&self, name: CStr) -> Result<Function<'_>, Error> with alloc {
         let mut f = Ptr::null();
         // SAFETY: `cuModuleGetFunction` reads the name up to its 0, and
@@ -293,7 +324,28 @@ impl<'c> Module<'c> {
             sizes.push(size);
             i += 1;
         }
-        Ok(Function { f, sizes, ctx: self.ctx.ctx, module: &self.module })
+        let params = match self.kernels {
+            Some(ptx) => {
+                let mut params = List::new();
+                // A name CUDA found is one of the package's kernels.
+                let found = match name.to_str() {
+                    Some(name) => ptx.params(name),
+                    None => None,
+                };
+                let Some(found) = found else {
+                    return Err(Error::Arguments);
+                };
+                for p in found {
+                    params.push(p);
+                }
+                if params.len() != sizes.len() {
+                    return Err(Error::Arguments);
+                }
+                Some(params)
+            },
+            None => None,
+        };
+        Ok(Function { f, sizes, params, ctx: self.ctx.ctx, module: &self.module })
     }
 }
 
@@ -312,9 +364,25 @@ impl<'c> Discard for Module<'c> {
 #[derive(Discard)]
 export struct Function<'m> {
     f: Ptr<CuFunction>,
+    /// How big each parameter is, as CUDA says.
     sizes: List<usize>,
+    /// What each parameter is, as T's compiler says, of a kernel of T's.
+    params: Option<List<Param>>,
     ctx: Ptr<CuContext>,
     module: &'m Ptr<CuModule>,
+}
+
+/// Whether `arg` is what a kernel of T's takes for parameter `p`: a buffer
+/// to write for its element to write, `&mut T`; a buffer to read for its
+/// element to read, `&T`, or a whole buffer, `&[T]`, each of `T`s of the
+/// size `p` says; or a value of that size for a value.
+fn fits(p: Param, arg: Arg<'_>) -> bool with {} {
+    match (p, arg.kind) {
+        (Param::Write(n), Kind::Write(m)) => n == m,
+        (Param::Read(n), Kind::Read(m)) | (Param::All(n), Kind::Read(m)) => n == m,
+        (Param::Value(n), Kind::Value) => n == arg.size,
+        _ => false,
+    }
 }
 
 impl<'m> Function<'m> {
@@ -339,7 +407,8 @@ impl<'m> Function<'m> {
 
     /// Runs it, in `grid` blocks of `block` threads each, in three
     /// dimensions, given `args`: as many as it has parameters, each as big
-    /// as its parameter, which CUDA copies as it starts, or else
+    /// as its parameter, which CUDA copies as it starts, and, of a kernel of
+    /// T's, each what its parameter is (`fits`), or else
     /// `Error::Arguments`. It returns once the launch is queued: whatever
     /// waits for the context, a copy out of a buffer or `synchronize`,
     /// waits for it, and says if it failed.
@@ -358,13 +427,22 @@ impl<'m> Function<'m> {
             if args[i].size != sizes[i] {
                 return Err(Error::Arguments);
             }
+            if let Some(params) = &self.params {
+                let params = params.as_slice();
+                if i >= params.len() || !fits(params[i], args[i]) {
+                    return Err(Error::Arguments);
+                }
+            }
             at.push(args[i].at);
         }
         enter(self.ctx)?;
         // SAFETY: CUDA reads each parameter's size of bytes at the address
         // given for it, which is an argument of that many, as checked, lent
-        // for this call; the kernel runs on the GPU, where it reads and
-        // writes only the GPU's memory.
+        // for this call. A kernel of T's is given, for each buffer it takes,
+        // a `Buffer`'s address and length, of the element type it takes, as
+        // checked; so it touches only the GPU's memory of those buffers
+        // (K6). A module of PTX written by hand was loaded in `unsafe` code,
+        // which said its kernels do too.
         status(unsafe {
             cuLaunchKernel(
                 self.f,
@@ -384,14 +462,21 @@ impl<'m> Function<'m> {
 }
 
 /// An argument of a kernel's: a value of the host's, which CUDA copies as
-/// a launch starts, as many bytes as it takes.
+/// a launch starts, as many bytes as it takes; or a buffer, its address
+/// and length, which only a `Buffer` gives.
 #[derive(Copy, Discard)]
-export struct Arg<'a> { at: Ptr<u8>, size: usize, lent: &'a [u8] }
+export struct Arg<'a> { at: Ptr<u8>, size: usize, kind: Kind, lent: &'a [u8] }
+
+/// What an argument is: a value, or a buffer to read or to write, of
+/// elements that many bytes each.
+#[derive(Copy, Discard, Eq)]
+enum Kind { Value, Read(usize), Write(usize) }
 
 impl<'a> Arg<'a> {
-    /// `x`, as an argument.
+    /// `x`, as an argument, a value.
     export fn of<T: Plain>(x: &'a T) -> Arg<'a> {
-        Arg { at: Ptr::to(x).cast(), size: size_of::<T>(), lent: core::slice::empty() }
+        let at = Ptr::to(x).cast();
+        Arg { at, size: size_of::<T>(), kind: Kind::Value, lent: core::slice::empty() }
     }
 }
 
@@ -411,22 +496,29 @@ impl<'c, T> Buffer<'c, T> {
     #[measure]
     export fn len(&self) -> usize { self.len }
 
-    /// Its address, a kernel's argument, for PTX written by hand.
+    /// Its address, a kernel's argument, a value, for PTX written by hand.
     export fn address(&self) -> Arg<'_> { Arg::of(&self.at) }
+}
 
+impl<'c, T: Plain> Buffer<'c, T> {
     /// It, for a kernel of T's to read: a whole buffer, `&[T]`, or the
     /// thread's own element, `&T`.
-    export fn read(&self) -> Arg<'_> { Arg::of(&self.slice) }
+    export fn read(&self) -> Arg<'_> { self.slice_arg(Kind::Read(size_of::<T>())) }
 
     /// It, for a kernel of T's to write: the thread's own element, `&mut
     /// T`. It's borrowed as long as the argument is, so no other argument
     /// of the launch reads it.
     export fn write(&mut self) -> Arg<'_> ensures self.len() == old(self.len()) {
-        Arg::of(&self.slice)
+        self.slice_arg(Kind::Write(size_of::<T>()))
     }
-}
 
-impl<'c, T: Plain> Buffer<'c, T> {
+    /// Its address and length, as a kernel of T's takes a buffer, a
+    /// `kind` of argument.
+    fn slice_arg(&self, kind: Kind) -> Arg<'_> {
+        let a = Arg::of(&self.slice);
+        Arg { at: a.at, size: a.size, kind, lent: a.lent }
+    }
+
     /// `len` values whose bytes are all 0: `0` or `0.0`.
     export fn zeros(
         ctx: &'c Context,
