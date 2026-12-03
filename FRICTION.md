@@ -15,7 +15,8 @@ for them.
 Written against `t` 0.40.0; updated for 0.41.0, 0.42.0 and 0.43.0; the
 grid's entries against 0.67.0, updated to 0.70.0; the heap's and the
 graph's against 0.74.0, updated to 0.75.0; `rand`'s and `term`'s against
-0.77.0; `matrix`'s and `nn`'s against 0.116.0, for MNIST (t-mnist).
+0.77.0; `matrix`'s and `nn`'s against 0.116.0, for MNIST (t-mnist); `cuda`'s against
+0.121.0.
 
 ## Looking up `String` keys by `&str` — unsure
 
@@ -687,3 +688,47 @@ the error appears in the first dependent with a refined field.
 - A logit of minus infinity, for a way the agent can't step, is 0 in the
   softmax with no special case; only its part of the entropy, `0 * -inf`,
   needs one (`p > 0`).
+
+## The GPU — against 0.121.0
+
+`cuda`, CUDA's driver API, with step 113's `Plain`: a `Buffer<T>` of the
+GPU's memory for any `Plain` `T`, copied with one generic import each
+way, and launches checked against what the kernel says it takes.
+
+### A lifetime with no reference to hold it — gap
+
+`Arg<'a>`, a kernel's argument, holds the address of a value it borrows,
+a `Ptr<u8>`, which has no lifetime. `struct Arg<'a> { at: Ptr<u8>, size:
+usize }` is accepted, but `'a` then borrows nothing: `let a = { let x =
+5u32; Arg::of(&x) };` checks, and `a` outlives `x`. Rust refuses a
+lifetime no field uses, and has `PhantomData<&'a T>` for this. Here,
+`lent: &'a ()` would do, but `&()` is a temporary, dropped at the end of
+the statement, and a `static` of `()` is refused ("make it a const"). What
+works is a field `lent: &'a [u8]` of `core::slice::empty()`, a slice of
+any lifetime. `Function<'m>` holds `&'m Ptr<CuModule>` for the same
+reason.
+
+### `Plain` — works
+
+`cuMemcpyDtoH` writing a `&mut [T]` of any `Plain` `T`, imported once,
+its length tied by `bytes: { n: usize | n <= dst.byte_len() }`, made the
+whole of `Buffer` safe to use: nothing in the package's interface is
+`unsafe`. The kernel for a matrix product, 40 lines of PTX adding in
+`matrix::mul`'s order with each product and sum rounded (`mul.rn`,
+`add.rn`, which keep the compiler from fusing them), gave `matrix::mul`'s
+bits at every shape tried, at the first run.
+
+### Which context is current — by design (CUDA's)
+
+CUDA loads a module, allocates and unloads in the thread's *current*
+context, not the one a `&Context` names: with two on a thread,
+`Module::load(&first, ..)` loaded into the second, made last. Each call
+now makes its own context current first (`cuCtxSetCurrent`), and
+`contexts_are_each_their_own` fails without it. Not T's, but the kind of
+thing a borrow can't say: what a C library keeps per thread.
+
+### A test's error must be `Display` — works
+
+`#[test] fn f() -> Result<(), Error>` wants `Error: Display`, to write
+it out; `name()` was there, so it took four lines, and a failing test
+then says `CUDA_ERROR_INVALID_IMAGE`.

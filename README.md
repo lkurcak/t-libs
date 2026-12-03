@@ -5,7 +5,8 @@ a directory of its own, which a dependent names as its `subdirectory`.
 There's a hash map in `hashmap/`, a grid in `grid/`, a binary heap in
 `heap/`, a directed graph in `graph/`, random numbers in `rand/`, a
 terminal's keys and other screen in `term/`, matrices of floats in
-`matrix/`, and neural networks in `nn/`. It's also an experiment: what writing a library's
+`matrix/`, neural networks in `nn/`, and an NVIDIA GPU, through CUDA, in
+`cuda/`. It's also an experiment: what writing a library's
 interface in T is like. What got in the way is in
 [FRICTION.md](FRICTION.md).
 
@@ -256,3 +257,52 @@ the same algorithm in Rust (the same bits) and PyTorch, and
 A2C. `nn/tests/lib.t` checks every layer's backward pass, and each loss's
 gradient, against central differences, in `f64`.
 
+## The GPU
+
+```toml
+cuda = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "cuda" }
+```
+
+```text
+use cuda::{Arg, Buffer, Context, Device, Module};
+
+let ctx = Context::new(Device::get(0)?)?;             // current on this thread
+let module = Module::load(&ctx, PTX)?;                // PTX's text, a C string
+let vadd = module.function(c"vadd")?;
+let a = Buffer::from_slice(&ctx, xs)?;                // copies of xs, on the GPU
+let b = Buffer::from_slice(&ctx, ys)?;
+let mut c: Buffer<f32> = Buffer::zeros(&ctx, n)?;
+let n32 = n as u32;
+vadd.launch((n / 256 + 1, 1, 1), (256, 1, 1), &[a.arg(), b.arg(), c.arg(), Arg::of(&n32)])?;
+c.copy_to(zs)?;                                       // after the kernel ends
+```
+
+CUDA's driver API, `libcuda`, which NVIDIA's driver installs: no toolkit.
+A kernel is PTX, NVIDIA's assembly language, which the driver compiles for
+the GPU it finds, written by hand or by a compiler of your own.
+
+- `Device`: `count`, `get`, `name`, `capability`.
+- `Context`, on a device, current on the thread that made it, which none
+  of these leaves; `synchronize` waits for what was launched.
+- `Module`, loaded from PTX, and `Function`, a kernel of it, which knows
+  how many parameters it takes and how big each is.
+- `Buffer<T>`, `len` values in the GPU's memory, of any `Plain` type
+  (t-lang's docs/113-plain.md): `zeros`, `from_slice`, `copy_from`,
+  `copy_to`, and `arg()`, its address, a kernel's argument.
+- `Arg::of(&x)`, any `Plain` value, a kernel's argument.
+- `Error`: a status of CUDA's, which `name` names, or a launch's
+  arguments that aren't what its kernel takes.
+
+Nothing in it is `unsafe` to use. A kernel reads and writes only the GPU's
+memory, which reaches a program only through `copy_to`, into values of a
+type every pattern of whose bytes is one; and a launch checks its
+arguments against the kernel's parameters, how many and how big, so CUDA
+reads nothing of the host's but them. What a kernel does with what it's
+given is the kernel's business: a wrong index reads or writes another
+buffer, never the host.
+
+Its tests need an NVIDIA GPU and its driver, so CI, which has neither,
+only checks it, and `tests/run.sh` runs them only where `libcuda` is.
+`cuda/tests/lib.t` adds vectors, refuses launches with the wrong
+arguments, and multiplies matrices, with PTX written to add in
+`matrix::mul`'s order, the same to the bit.
