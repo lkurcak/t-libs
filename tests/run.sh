@@ -11,6 +11,16 @@ for lib in */lib.t; do
     t check --deny-warnings "$lib"
     find "$pkg" -name '*.t' -exec t fmt --check {} +
     if [ -f "$pkg/tests/lib.t" ]; then
-        t test --deny-warnings "$pkg/tests/lib.t"
+        # A package that links a C library, as `cuda` links NVIDIA's
+        # driver, is tested only where it's installed: CI has no GPU.
+        missing=""
+        for name in $(sed -n 's/^links = \[\(.*\)\]/\1/p' "$pkg/t.toml" | tr -d '",'); do
+            ldconfig -p 2>/dev/null | grep -q "lib$name\.so " || missing="$missing $name"
+        done
+        if [ -n "$missing" ]; then
+            echo "(its tests need$missing, which isn't here)"
+        else
+            t test --deny-warnings "$pkg/tests/lib.t"
+        fi
     fi
 done

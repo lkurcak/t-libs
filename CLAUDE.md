@@ -8,7 +8,9 @@ path), random numbers in `rand/` (core only), a terminal's keys and
 other screen in `term/` (std), matrices of floats in `matrix/` and neural
 networks in `nn/` (which depends on `matrix` and `rand` by path; t-mnist,
 `~/repos/tooling/t-mnist`, trains them on MNIST, and t-maze's agent learns
-by A2C on them, with `nn::optim::Adam` and `loss::policy_gradient`). `rand` and `term` came out of t-maze and
+by A2C on them, with `nn::optim::Adam` and `loss::policy_gradient`). An NVIDIA GPU, through CUDA's driver API, is in `cuda/` (`links = ["cuda"]`): its
+tests need `libcuda` and a GPU (an RTX 5070 here), so `tests/run.sh` runs a package's tests only
+where the C libraries its `links` names are, and CI, which has none, only checks it. `rand` and `term` came out of t-maze and
 t-nonograms (`~/repos/games/`), which both use them; their
 `tests/terminal.py` are what test `term::read` and `Screen` on a
 pseudo-terminal. There's no workspace concept yet: `tests/run.sh` loops over
