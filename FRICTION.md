@@ -644,3 +644,46 @@ straight into the buffer since 0.116.1.
 - Profiling took `T_LANG_CFLAGS=-pg` and gprof: a compiled T program's
   functions keep their names (`f_mul_add_f32`), which made it easy.
 
+
+## For reinforcement learning — against 0.119.1
+
+t-maze's agent (A2C, an actor and a critic) needed a network's weights as
+one list, to step them by Adam, and two losses. `nn` now has `parameters`,
+`save`, `load` and `take_gradients` on every `Layer`, `nn::optim::Adam`,
+and `policy_gradient` and `squared_error` in `nn::loss`.
+
+### A sum in a measure — gap
+
+`Seq`'s `parameters()` is its two layers', `a.parameters() +
+b.parameters()`, but a measure can't panic, and nothing says the sum fits
+in a `usize`: "`+` may panic, but `parameters` doesn't say `with panic`".
+It can't overflow, as both are lengths of lists in memory, but nothing
+says a list's length is less than half the greatest `usize`. So each layer
+with weights keeps its count in a field, `count: { n: usize | n ==
+a.parameters() + b.parameters() }`, added once in `new` by `checked_add`,
+and `Seq::new` says `with panic`. Then every method of `Layer`'s contract
+has to say the count stays, as it says `inputs()` and `outputs()` do, or a
+`Seq`'s field invariant can't be kept across `self.a.forward(x)`.
+
+### A generic function must say what it keeps — by design
+
+`Adam::step<L: Layer<Num = F>>(&mut self, net: &mut L)` first said
+nothing of `net`'s measures. t-maze lends it `&mut self.critic`, a field
+refined `n.inputs() == FEATURES && n.outputs() == 1`, which then couldn't
+be proved after the call. That's what a contract's for: it now ensures
+`inputs`, `outputs` and `parameters` stay. Easy to miss in a library;
+the error appears in the first dependent with a refined field.
+
+### `with` is a keyword — gap
+
+`Adam::with(rate, beta1, beta2, eps)` is a syntax error, "expected `;` or
+`}`, found `::`" at the call, which doesn't say why: it's `Adam::tuned`.
+
+### What worked — works
+
+- The flat weights, Adam, `policy_gradient` and `squared_error` checked
+  with every index proved at the first try: Adam's four lists of one
+  length, taken from four fields of `self` at once, included.
+- A logit of minus infinity, for a way the agent can't step, is 0 in the
+  softmax with no special case; only its part of the entropy, `0 * -inf`,
+  needs one (`p > 0`).

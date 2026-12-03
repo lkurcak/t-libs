@@ -240,8 +240,19 @@ net.step(0.1);                                              // and a step down i
   `MeanPool`, and `Shape`, whose invariants prove an image's indices;
   `loss::softmax_cross_entropy`; weights drawn as PyTorch's are, or as
   Kaiming He's (`Conv2d::he`), from `rand`.
+- A model's weights as one list: `parameters()`, a measure, says how many;
+  `save` appends them, `load` puts them back, `take_gradients` appends
+  their gradients and makes them 0 again, each layer's in the order of the
+  model's type. `optim::Adam` steps a model by them (`adam.step(&mut
+  net)`, in place of `net.step(rate)`), with PyTorch's defaults.
+- For reinforcement learning: `loss::policy_gradient`, an actor's loss
+  from the actions taken and their advantages, with an entropy bonus,
+  where a logit of minus infinity is an action that can't be taken; and
+  `loss::squared_error`, a critic's.
 
 [t-mnist](https://github.com/lkurcak/t-mnist) trains them on MNIST, beside
-the same algorithm in Rust (the same bits) and PyTorch. `nn/tests/lib.t`
-checks every layer's backward pass against central differences, in `f64`.
+the same algorithm in Rust (the same bits) and PyTorch, and
+[t-maze](https://github.com/lkurcak/t-maze)'s agent learns to walk mazes by
+A2C. `nn/tests/lib.t` checks every layer's backward pass, and each loss's
+gradient, against central differences, in `f64`.
 

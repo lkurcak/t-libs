@@ -15,7 +15,7 @@ use core::ops::Range;
 use matrix::{Matrix, add, mul, mul_add};
 use rand::Rng;
 
-use crate::{Layer, bound, uniform};
+use crate::{Layer, bound, uniform, zero};
 
 /// How big an image is: `c` channels of `h` by `w` pixels.
 #[derive(Copy, Discard)]
@@ -215,6 +215,8 @@ export struct Conv2d<F> {
     db: { d: List<F> | d.len() == weights.rows() },
     /// Each image's patches, of the last batch.
     patches: List<Matrix<F>>,
+    /// How many weights it has, biases among them.
+    count: { n: usize | n == weights.rows() * weights.cols() + weights.rows() },
 }
 
 impl<F: Float> Conv2d<F> {
@@ -281,7 +283,11 @@ impl<F: Float> Conv2d<F> {
         for j in 0..out {
             b[j] = uniform(rng, r);
         }
+        let Some(count) = checked_add(out * kernel.size(), out) else {
+            panic("a layer with more weights than a `usize` counts");
+        };
         Conv2d {
+            count,
             dw: Matrix::zeros(out, kernel.size()),
             db: List::filled(out, 0.0),
             patches: List::new(),
@@ -478,14 +484,30 @@ impl<F: Float> Layer for Conv2d<F> {
         let down = -rate;
         matrix::axpy(self.weights.as_mut_slice(), down, self.dw.as_slice());
         matrix::axpy(self.b.as_mut_slice(), down, self.db.as_slice());
-        let dw = self.dw.as_mut_slice();
-        for i in 0..dw.len() {
-            dw[i] = 0.0;
-        }
-        let db = self.db.as_mut_slice();
-        for j in 0..db.len() {
-            db[j] = 0.0;
-        }
+        zero(self.dw.as_mut_slice());
+        zero(self.db.as_mut_slice());
+    }
+
+    /// Its weights row by row, then its biases.
+    #[measure]
+    fn parameters(&self) -> usize { self.count }
+
+    fn save(&self, to: &mut List<F>) with alloc {
+        to.extend_from_slice(self.weights.as_slice());
+        to.extend_from_slice(self.b.as_slice());
+    }
+
+    fn load(&mut self, from: { w: &[F] | w.len() == self.parameters() }) {
+        let n = self.weights.rows() * self.weights.cols();
+        self.weights.as_mut_slice().copy_from_slice(from.slice(0..n));
+        self.b.as_mut_slice().copy_from_slice(from.slice(n..from.len()));
+    }
+
+    fn take_gradients(&mut self, to: &mut List<F>) with alloc {
+        to.extend_from_slice(self.dw.as_slice());
+        to.extend_from_slice(self.db.as_slice());
+        zero(self.dw.as_mut_slice());
+        zero(self.db.as_mut_slice());
     }
 }
 
@@ -610,6 +632,15 @@ impl<F: Float> Layer for MaxPool2d<F> {
     fn learn(&mut self, _dy: { dy: Matrix<F> | dy.cols() == self.outputs() }) with {alloc, panic} {}
 
     fn step(&mut self, _rate: F) {}
+
+    #[measure]
+    fn parameters(&self) -> usize { 0 }
+
+    fn save(&self, _to: &mut List<F>) with alloc {}
+
+    fn load(&mut self, _from: { w: &[F] | w.len() == self.parameters() }) {}
+
+    fn take_gradients(&mut self, _to: &mut List<F>) with alloc {}
 }
 
 /// Each channel's mean over the image: an image of `c` channels becomes `c`
@@ -692,4 +723,13 @@ impl<F: Float> Layer for MeanPool<F> {
     fn learn(&mut self, _dy: { dy: Matrix<F> | dy.cols() == self.outputs() }) with {alloc, panic} {}
 
     fn step(&mut self, _rate: F) {}
+
+    #[measure]
+    fn parameters(&self) -> usize { 0 }
+
+    fn save(&self, _to: &mut List<F>) with alloc {}
+
+    fn load(&mut self, _from: { w: &[F] | w.len() == self.parameters() }) {}
+
+    fn take_gradients(&mut self, _to: &mut List<F>) with alloc {}
 }
