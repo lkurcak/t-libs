@@ -2,11 +2,11 @@
 //! and `Relu`, which keeps what's positive.
 
 use alloc::list::List;
-use core::num::Float;
+use core::num::{Float, checked_add};
 use matrix::{Matrix, axpy, mul, mul_nt, mul_tn_add};
 use rand::Rng;
 
-use crate::{Layer, bound, uniform};
+use crate::{Layer, bound, uniform, zero};
 
 /// `y = x w + b`: `w` is `inputs` by `outputs`, and `b` adds to each row.
 #[derive(Discard where F: Discard)]
@@ -17,6 +17,8 @@ export struct Linear<F> {
     db: { d: List<F> | d.len() == w.cols() },
     /// The last batch `forward` was given.
     x: { x: Matrix<F> | x.cols() == w.rows() },
+    /// How many weights it has, biases among them.
+    count: { n: usize | n == w.rows() * w.cols() + w.cols() },
 }
 
 impl<F: Float> Linear<F> {
@@ -37,7 +39,11 @@ impl<F: Float> Linear<F> {
         for j in 0..outputs {
             b[j] = uniform(rng, r);
         }
+        let Some(count) = checked_add(inputs * outputs, outputs) else {
+            panic("a layer with more weights than a `usize` counts");
+        };
         Linear {
+            count,
             dw: Matrix::zeros(inputs, outputs),
             db: List::filled(outputs, 0.0),
             x: Matrix::zeros(0, inputs),
@@ -110,14 +116,30 @@ impl<F: Float> Layer for Linear<F> {
         let down = -rate;
         axpy(self.w.as_mut_slice(), down, self.dw.as_slice());
         axpy(self.b.as_mut_slice(), down, self.db.as_slice());
-        let dw = self.dw.as_mut_slice();
-        for i in 0..dw.len() {
-            dw[i] = 0.0;
-        }
-        let db = self.db.as_mut_slice();
-        for j in 0..db.len() {
-            db[j] = 0.0;
-        }
+        zero(self.dw.as_mut_slice());
+        zero(self.db.as_mut_slice());
+    }
+
+    /// Its weights row by row, then its biases.
+    #[measure]
+    fn parameters(&self) -> usize { self.count }
+
+    fn save(&self, to: &mut List<F>) with alloc {
+        to.extend_from_slice(self.w.as_slice());
+        to.extend_from_slice(self.b.as_slice());
+    }
+
+    fn load(&mut self, from: { w: &[F] | w.len() == self.parameters() }) {
+        let n = self.w.rows() * self.w.cols();
+        self.w.as_mut_slice().copy_from_slice(from.slice(0..n));
+        self.b.as_mut_slice().copy_from_slice(from.slice(n..from.len()));
+    }
+
+    fn take_gradients(&mut self, to: &mut List<F>) with alloc {
+        to.extend_from_slice(self.dw.as_slice());
+        to.extend_from_slice(self.db.as_slice());
+        zero(self.dw.as_mut_slice());
+        zero(self.db.as_mut_slice());
     }
 }
 
@@ -194,4 +216,13 @@ impl<F: Float> Layer for Relu<F> {
     fn learn(&mut self, _dy: { dy: Matrix<F> | dy.cols() == self.outputs() }) with {alloc, panic} {}
 
     fn step(&mut self, _rate: F) {}
+
+    #[measure]
+    fn parameters(&self) -> usize { 0 }
+
+    fn save(&self, _to: &mut List<F>) with alloc {}
+
+    fn load(&mut self, _from: { w: &[F] | w.len() == self.parameters() }) {}
+
+    fn take_gradients(&mut self, _to: &mut List<F>) with alloc {}
 }

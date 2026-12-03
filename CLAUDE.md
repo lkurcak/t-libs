@@ -7,7 +7,8 @@ heap in `heap/`, the graph in `graph/` (which depends on `heap` by
 path), random numbers in `rand/` (core only), a terminal's keys and
 other screen in `term/` (std), matrices of floats in `matrix/` and neural
 networks in `nn/` (which depends on `matrix` and `rand` by path; t-mnist,
-`~/repos/tooling/t-mnist`, trains them on MNIST). `rand` and `term` came out of t-maze and
+`~/repos/tooling/t-mnist`, trains them on MNIST, and t-maze's agent learns
+by A2C on them, with `nn::optim::Adam` and `loss::policy_gradient`). `rand` and `term` came out of t-maze and
 t-nonograms (`~/repos/games/`), which both use them; their
 `tests/terminal.py` are what test `term::read` and `Screen` on a
 pseudo-terminal. There's no workspace concept yet: `tests/run.sh` loops over

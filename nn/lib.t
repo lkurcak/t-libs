@@ -30,8 +30,10 @@
 export mod conv;
 export mod dense;
 export mod loss;
+export mod optim;
 
-use core::num::Float;
+use alloc::list::List;
+use core::num::{Float, checked_add};
 use matrix::{Matrix, add};
 use rand::Rng;
 
@@ -58,7 +60,9 @@ export trait Layer {
     ) -> { y: Matrix<Self::Num> | y.rows() == x.rows() && y.cols() == old(self.outputs()) }
     with {alloc, panic}
     ensures
-        self.inputs() == old(self.inputs()) && self.outputs() == old(self.outputs());
+        self.inputs() == old(self.inputs())
+            && self.outputs() == old(self.outputs())
+            && self.parameters() == old(self.parameters());
 
     /// The gradient of the loss with respect to the last batch `forward`
     /// was given, from `dy`, its gradient with respect to what `forward`
@@ -70,7 +74,9 @@ export trait Layer {
     ) -> { dx: Matrix<Self::Num> | dx.rows() == dy.rows() && dx.cols() == old(self.inputs()) }
     with {alloc, panic}
     ensures
-        self.inputs() == old(self.inputs()) && self.outputs() == old(self.outputs());
+        self.inputs() == old(self.inputs())
+            && self.outputs() == old(self.outputs())
+            && self.parameters() == old(self.parameters());
 
     /// What `backward` does to the weights' gradients, without working out
     /// the gradient of what it was given: for a network's first layer,
@@ -79,7 +85,9 @@ export trait Layer {
     fn learn(&mut self, dy: { dy: Matrix<Self::Num> | dy.cols() == self.outputs() })
     with {alloc, panic}
     ensures
-        self.inputs() == old(self.inputs()) && self.outputs() == old(self.outputs()),
+        self.inputs() == old(self.inputs())
+            && self.outputs() == old(self.outputs())
+            && self.parameters() == old(self.parameters()),
     {
         let _ = self.backward(dy);
     }
@@ -88,7 +96,40 @@ export trait Layer {
     /// g`, and makes each gradient 0 again.
     fn step(&mut self, rate: Self::Num)
     ensures
-        self.inputs() == old(self.inputs()) && self.outputs() == old(self.outputs());
+        self.inputs() == old(self.inputs())
+            && self.outputs() == old(self.outputs())
+            && self.parameters() == old(self.parameters());
+
+    /// How many weights it has, biases among them: how many `save` adds to
+    /// a list, and `load` takes.
+    #[measure]
+    fn parameters(&self) -> usize;
+
+    /// Adds its weights to the end of `to`, in an order of its own, the
+    /// same every time: a model's, layer after layer.
+    fn save(&self, to: &mut List<Self::Num>)
+    with alloc
+    ensures
+        to.len() == old(to.len()) + self.parameters();
+
+    /// Makes its weights `from`, in the order `save` gives them. Its
+    /// gradients stay as they were.
+    fn load(&mut self, from: { w: &[Self::Num] | w.len() == self.parameters() })
+    ensures
+        self.inputs() == old(self.inputs())
+            && self.outputs() == old(self.outputs())
+            && self.parameters() == old(self.parameters());
+
+    /// Adds the gradients of its weights to the end of `to`, in the order
+    /// `save` gives the weights, and makes each gradient 0 again, as `step`
+    /// does: for an optimizer of one's own.
+    fn take_gradients(&mut self, to: &mut List<Self::Num>)
+    with alloc
+    ensures
+        to.len() == old(to.len()) + old(self.parameters()),
+        self.inputs() == old(self.inputs())
+            && self.outputs() == old(self.outputs())
+            && self.parameters() == old(self.parameters());
 }
 
 /// Layer `a`, then layer `b` on what `a` made.
@@ -99,15 +140,24 @@ export trait Layer {
 export struct Seq<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> {
     a: A,
     b: { b: B | b.inputs() == a.outputs() },
+    /// How many weights both have.
+    count: { n: usize | n == a.parameters() + b.parameters() },
 }
 
 impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Seq<F, A, B> {
-    /// `a`, then `b`, which takes rows as wide as `a` makes.
+    /// `a`, then `b`, which takes rows as wide as `a` makes. Panics if
+    /// they have more weights between them than a `usize` counts, which no
+    /// memory holds.
     export fn new(
         a: A,
         b: { b: B | b.inputs() == a.outputs() },
-    ) -> { s: Seq<F, A, B> | s.inputs() == a.inputs() && s.outputs() == b.outputs() } {
-        Seq { a, b }
+    ) -> { s: Seq<F, A, B> | s.inputs() == a.inputs() && s.outputs() == b.outputs() && s.parameters() == a.parameters() + b.parameters() }
+    with panic
+    {
+        let Some(count) = checked_add(a.parameters(), b.parameters()) else {
+            panic("a model with more weights than a `usize` counts");
+        };
+        Seq { a, b, count }
     }
 
     /// The first layer.
@@ -154,6 +204,25 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
     fn step(&mut self, rate: F) {
         self.a.step(rate);
         self.b.step(rate);
+    }
+
+    #[measure]
+    fn parameters(&self) -> usize { self.count }
+
+    fn save(&self, to: &mut List<F>) with alloc {
+        self.a.save(to);
+        self.b.save(to);
+    }
+
+    fn load(&mut self, from: { w: &[F] | w.len() == self.parameters() }) {
+        let n = self.a.parameters();
+        self.a.load(from.slice(0..n));
+        self.b.load(from.slice(n..from.len()));
+    }
+
+    fn take_gradients(&mut self, to: &mut List<F>) with alloc {
+        self.a.take_gradients(to);
+        self.b.take_gradients(to);
     }
 }
 
@@ -207,6 +276,28 @@ impl<A: Layer> Layer for Residual<A> {
 
     fn step(&mut self, rate: A::Num) {
         self.a.step(rate);
+    }
+
+    #[measure]
+    fn parameters(&self) -> usize { self.a.parameters() }
+
+    fn save(&self, to: &mut List<A::Num>) with alloc {
+        self.a.save(to);
+    }
+
+    fn load(&mut self, from: { w: &[A::Num] | w.len() == self.parameters() }) {
+        self.a.load(from);
+    }
+
+    fn take_gradients(&mut self, to: &mut List<A::Num>) with alloc {
+        self.a.take_gradients(to);
+    }
+}
+
+/// Makes each of `s` 0.
+pub fn zero<F: Float>(s: &mut [F]) with {} {
+    for i in 0..s.len() {
+        s[i] = 0.0;
     }
 }
 
