@@ -754,7 +754,7 @@ which a kernel can call, did it too, but a sum in order from 0, as
 `matrix`'s products add, was quicker on the GPU (0.70 s an epoch against
 0.73), and every sum in `nn` is now one order.
 
-### A measure of a reference a call gives — gap
+### A measure of a reference a call gives — fixed in 0.124.0
 
 `nn`'s `Linear::weights` says `{ w: &Matrix<F> | w.rows() == self.inputs()
 && w.cols() == self.outputs() }`, and where it's called nothing of that is
@@ -770,6 +770,12 @@ A method's is the same, and so is one of a constant, `w.rows() == 3`. What
 is known: a slice's length (`{ b: &[F] | b.len() == ..}`, so `biases()`
 works), a measure of a value a call gives, and a measure of a reference
 parameter, inside the function.
+
+Fixed in t 0.124.0 (step 116): what a call's shared reference or box points
+to is one value, so what the call says of it is known where it's read.
+`Linear::of` no longer checks the shape, and `Conv2d::weights()` and
+`biases()` say they're `out_channels()` long, so `nn_gpu`'s convolution
+doesn't check its biases either.
 
 ### A trait can't take a lifetime — works, through an associated type
 

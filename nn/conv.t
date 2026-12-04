@@ -321,13 +321,19 @@ impl<F: Float> Conv2d<F> {
     #[measure]
     export fn out_w(&self) -> usize { self.output.w }
 
+    /// How many channels an image it makes has, `out`.
+    #[measure]
+    export fn out_channels(&self) -> usize { self.weights.rows() }
+
     /// Its weights, `out` by `c * k * k`: column `(ch * k + ky) * k + kx`
     /// is what channel `ch` of the pixel `ky` rows down and `kx` across in
     /// the patch is multiplied by, as PyTorch's `weight[o][ch][ky][kx]`.
-    export fn weights(&self) -> &Matrix<F> { &self.weights }
+    export fn weights(&self) -> { w: &Matrix<F> | w.rows() == self.out_channels() } {
+        &self.weights
+    }
 
     /// Its biases, one for each output channel.
-    export fn biases(&self) -> &[F] { self.b.as_slice() }
+    export fn biases(&self) -> { b: &[F] | b.len() == self.out_channels() } { self.b.as_slice() }
 
     /// Its weights, to change.
     export fn weights_mut(&mut self) -> &mut [F] { self.weights.as_mut_slice() }
