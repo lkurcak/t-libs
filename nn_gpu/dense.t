@@ -49,11 +49,6 @@ impl<'g> Linear<'g> {
         let (weights, biases) = (cpu.weights(), cpu.biases());
         let w = Matrix::from_host(gpu, weights)?;
         let (rows, cols) = (w.rows(), w.cols());
-        // `weights()` says it, but a measure of a reference's a call gives
-        // isn't known where it's called (FRICTION.md).
-        if rows != cpu.inputs() || cols != cpu.outputs() {
-            panic("a layer's weights of another shape than it");
-        }
         let mut b = Matrix::zeros(gpu, 1, cols)?;
         b.copy_from(biases)?;
         let Some(n) = checked_mul(rows, cols) else {

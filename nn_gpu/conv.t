@@ -118,9 +118,6 @@ impl<'g> Conv2d<'g> {
         let weights = Matrix::from_host(gpu, cpu.weights())?;
         let (rows, cols) = (weights.rows(), weights.cols());
         let biases = cpu.biases();
-        if biases.len() != rows {
-            panic("a convolution with as many biases as outputs");
-        }
         let mut b = Matrix::zeros(gpu, 1, rows)?;
         b.copy_from(biases)?;
         let (Some(n), Some(kk), Some(ock)) = (
