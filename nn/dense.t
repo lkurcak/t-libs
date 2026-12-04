@@ -53,10 +53,12 @@ impl<F: Float> Linear<F> {
     }
 
     /// Its weights, `inputs` by `outputs`.
-    export fn weights(&self) -> &Matrix<F> { &self.w }
+    export fn weights(
+        &self,
+    ) -> { w: &Matrix<F> | w.rows() == self.inputs() && w.cols() == self.outputs() } { &self.w }
 
     /// Its biases, one for each output.
-    export fn biases(&self) -> &[F] { self.b.as_slice() }
+    export fn biases(&self) -> { b: &[F] | b.len() == self.outputs() } { self.b.as_slice() }
 
     /// Its weights, to change.
     export fn weights_mut(&mut self) -> &mut [F] { self.w.as_mut_slice() }

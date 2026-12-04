@@ -16,7 +16,7 @@ Written against `t` 0.40.0; updated for 0.41.0, 0.42.0 and 0.43.0; the
 grid's entries against 0.67.0, updated to 0.70.0; the heap's and the
 graph's against 0.74.0, updated to 0.75.0; `rand`'s and `term`'s against
 0.77.0; `matrix`'s and `nn`'s against 0.116.0, for MNIST (t-mnist); `cuda`'s against
-0.121.0.
+0.121.0; `nn_gpu`'s against 0.123.0.
 
 ## Looking up `String` keys by `&str` — unsure
 
@@ -732,3 +732,88 @@ thing a borrow can't say: what a C library keeps per thread.
 `#[test] fn f() -> Result<(), Error>` wants `Error: Display`, to write
 it out; `name()` was there, so it took four lines, and a failing test
 then says `CUDA_ERROR_INVALID_IMAGE`.
+
+## `nn` on the GPU — against 0.123.0
+
+`nn_gpu`: `nn`'s layers as kernels of T's (step 114), a thread an element
+of what each writes, giving `nn`'s bits; t-mnist's LeNet-5 trains at 0.70 s
+an epoch on an RTX 5070, against 6.9 on a core.
+
+### What it needed was an order, not shared memory — works
+
+The plan said a tiled product, so shared memory and barriers, a language
+step. Measured first, with a kernel a thread an element: every forward and
+backward product took 10 to 200 µs a batch, but a convolution's weight
+gradient took 8.5 ms, as each was one sum in order over the batch's images
+and pixels, 50,176 terms, on 150 threads: a chain of adds, each waiting for
+the last. A tiled product wouldn't have shortened it; summing each image's
+apart, then the images' in order, did, to 52 µs. That's a change of `nn`'s
+order on the CPU too, which costs it nothing (6.87 s an epoch against
+6.85), and the GPU then gives its bits. Core's `dot` and `sum` (step 108),
+which a kernel can call, did it too, but a sum in order from 0, as
+`matrix`'s products add, was quicker on the GPU (0.70 s an epoch against
+0.73), and every sum in `nn` is now one order.
+
+### A measure of a reference a call gives — gap
+
+`nn`'s `Linear::weights` says `{ w: &Matrix<F> | w.rows() == self.inputs()
+&& w.cols() == self.outputs() }`, and where it's called nothing of that is
+known: `Linear::of`, which copies a CPU layer to the GPU, checks the shape
+at run time, and panics if it's wrong. The smallest case:
+
+```rust,ignore
+fn free(l: &L) -> { w: &M | w.rows() == l.inputs() } { &l.w }
+fn a(l: &L) -> { n: usize | n == l.inputs() } with {} { free(l).rows() }   // can't prove
+```
+
+A method's is the same, and so is one of a constant, `w.rows() == 3`. What
+is known: a slice's length (`{ b: &[F] | b.len() == ..}`, so `biases()`
+works), a measure of a value a call gives, and a measure of a reference
+parameter, inside the function.
+
+### A trait can't take a lifetime — works, through an associated type
+
+A GPU layer's batches borrow the GPU (`Matrix<'g>`), and a trait can't have
+a lifetime parameter, so `Layer` says `type Batch: Shaped + Discard`, and a
+layer's impl names `Matrix<'g>`. Its contracts' measures are `Shaped`'s,
+and `Seq<M, A: Layer<Batch = M>, B: Layer<Batch = M>>` checks as `nn`'s
+does. The bound has to say `Discard`, or a batch dropped in a generic
+function is refused.
+
+### `Seq` and `Residual` twice — unsure
+
+`nn`'s `Layer` is of a host `Matrix<F>`, and `nn_gpu`'s of `Matrix<'g>`, so
+`Seq` and `Residual`, which only pass batches on, are written again, 140
+lines. `nn`'s could take a batch as an associated type too, and both
+packages share one trait; but a batch on the CPU is `Matrix<F>` and its
+contracts' measures `rows()` and `cols()`, so the trait would move to a
+package both depend on. Not worth it for two.
+
+### Kernels are `f32`'s — by design (step 114)
+
+A kernel isn't generic, so `nn_gpu` is `f32` only, where `nn` is any
+`Float`. An `f64` network would be every kernel again.
+
+### A kernel's name is the package's — by design
+
+A kernel shares its name with its PTX entry, so it's in the package's
+namespace with every other function: a kernel `step` beside a host function
+`step` is "already defined". The host's are `descend` and `accumulate`.
+
+### Indices in `u64` — unsure
+
+`usize` may be 32 bits as far as the checker knows, so a product of two
+dimensions is proved only below 2^32. The kernels take their dimensions as
+`u32`s, work out an index as `u64` with `checked_add` and `checked_mul`
+(`at(a, b, c)`, `a * b + c`), compare it with a slice's `len() as u64`, and
+only then index; a thread whose index fails returns. 64-bit division is
+slow on a GPU, a call of its own, so a thread's coordinates come of a
+`u32`'s (`split`).
+
+### A sum's last bit — works
+
+Mutating each kernel and running the tests found three changes they
+missed: the first of a pool's ties for the last, a mean's `v / n` for `v *
+(1 / n)` (the same while `n`, 64, was a power of two), and a ReLU's `-0.0`
+for `0.0`. The tests now pool values chosen to tie, mean 7 by 7 images,
+and compare a ReLU's output; each of the three fails them.

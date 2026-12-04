@@ -12,9 +12,14 @@ for lib in */lib.t; do
     find "$pkg" -name '*.t' -exec t fmt --check {} +
     if [ -f "$pkg/tests/lib.t" ]; then
         # A package that links a C library, as `cuda` links NVIDIA's
-        # driver, is tested only where it's installed: CI has no GPU.
+        # driver, or depends on one here that does, as `nn_gpu` does, is
+        # tested only where it's installed: CI has no GPU.
+        tomls="$pkg/t.toml"
+        for dep in $(sed -n 's/.*path = "\.\.\/\([^"]*\)".*/\1/p' "$pkg/t.toml"); do
+            tomls="$tomls $dep/t.toml"
+        done
         missing=""
-        for name in $(sed -n 's/^links = \[\(.*\)\]/\1/p' "$pkg/t.toml" | tr -d '",'); do
+        for name in $(sed -n 's/^links = \[\(.*\)\]/\1/p' $tomls | tr -d '",'); do
             ldconfig -p 2>/dev/null | grep -q "lib$name\.so " || missing="$missing $name"
         done
         if [ -n "$missing" ]; then

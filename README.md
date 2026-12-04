@@ -5,8 +5,8 @@ a directory of its own, which a dependent names as its `subdirectory`.
 There's a hash map in `hashmap/`, a grid in `grid/`, a binary heap in
 `heap/`, a directed graph in `graph/`, random numbers in `rand/`, a
 terminal's keys and other screen in `term/`, matrices of floats in
-`matrix/`, neural networks in `nn/`, and an NVIDIA GPU, through CUDA, in
-`cuda/`. It's also an experiment: what writing a library's
+`matrix/`, neural networks in `nn/`, an NVIDIA GPU, through CUDA, in
+`cuda/`, and `nn`'s networks on one in `nn_gpu/`. It's also an experiment: what writing a library's
 interface in T is like. What got in the way is in
 [FRICTION.md](FRICTION.md).
 
@@ -240,7 +240,10 @@ net.step(0.1);                                              // and a step down i
   `conv::Conv2d` (im2col, images laid out as PyTorch's), `MaxPool2d`,
   `MeanPool`, and `Shape`, whose invariants prove an image's indices;
   `loss::softmax_cross_entropy`; weights drawn as PyTorch's are, or as
-  Kaiming He's (`Conv2d::he`), from `rand`.
+  Kaiming He's (`Conv2d::he`), from `rand`. A convolution's gradients are
+  each image's, every sum from 0, then the images' added in order, so a
+  GPU can work out every image's at once and give the same bits
+  (`nn_gpu`).
 - A model's weights as one list: `parameters()`, a measure, says how many;
   `save` appends them, `load` puts them back, `take_gradients` appends
   their gradients and makes them 0 again, each layer's in the order of the
@@ -295,7 +298,9 @@ the NVPTX target), or PTX written by hand.
   any kernel, in the blocks and threads it's given.
 - `Buffer<T>`, `len` values in the GPU's memory, of any `Plain` type
   (t-lang's docs/113-plain.md): `zeros`, `from_slice`, `copy_from`,
-  `copy_to`; as a kernel's argument, `write()` and `read()` for a kernel
+  `copy_to`, `copy` (another, on the GPU). Each comes from the device's
+  pool in the order of what's launched (`cuMemAllocAsync`), and goes back
+  to it without waiting for the GPU, as `cuMemFree` would; as a kernel's argument, `write()` and `read()` for a kernel
   of T's, which takes a buffer as its address and length, and `address()`
   for PTX by hand. `write()` borrows it mutably, so a launch can't also
   pass it to be read.
@@ -317,3 +322,47 @@ only checks it, and `tests/run.sh` runs them only where `libcuda` is.
 arguments, and multiplies matrices, with PTX written to add in
 `matrix::mul`'s order, and with a kernel of T's, both the same to the bit;
 and T's math functions, `exp` to `pow`, give the CPU's bits on the GPU.
+
+## Neural networks on the GPU
+
+```toml
+nn_gpu = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "nn_gpu" }
+```
+
+```text
+let ctx = Context::new(Device::get(0)?)?;
+let module = nn_gpu::kernels(&ctx)?;                 // nn_gpu's, compiled by the driver
+let gpu = Gpu::new(&ctx, &module)?;
+let mut rng = Rng::new(1);                           // the same weights as nn's
+let l1 = Linear::new(&gpu, 784, 128, &mut rng)?;
+let l2 = Linear::new(&gpu, 128, 10, &mut rng)?;
+let mut net = Seq::new(l1, Seq::new(Relu::new(&gpu, 128)?, l2));
+let x = Matrix::from_host(&gpu, &batch)?;            // a row an example
+let y = Labels::new(&gpu, labels, 10)?;
+let (loss, dz) = softmax_cross_entropy(&net.forward(x)?, &y)?;
+net.learn(dz)?;
+net.step(0.1)?;
+loss.value()?                                        // waits for the GPU
+```
+
+`nn`'s layers, `f32` only, as a kernel isn't generic: `dense::Linear` and
+`Relu`, `conv::Conv2d`, `MaxPool2d` and `MeanPool`, `Seq`, `Residual` and
+`loss::softmax_cross_entropy`, with `nn`'s contracts. Each layer is made
+by `nn`'s constructor, so from the same draws of `rand` it has the same
+weights, then copied to the GPU; `save` and `load` move them as `nn`'s do.
+A `Matrix` is in the GPU's memory; `select` takes rows of one by a list of
+indices there, so a data set is copied once and each batch chosen on the
+GPU, and `Labels` are a batch's classes.
+
+Every kernel is T (`#[kernel]`), a thread an element of what it writes,
+which adds its terms in the order `nn` does, each product and each sum
+rounded. So a network trained here, from `nn`'s weights, on the same
+batches, gives `nn`'s bits, every epoch: t-mnist's models do, at 0.70 s an
+epoch of LeNet-5 on an RTX 5070 against 6.9 on a core of a Ryzen 9 7950X,
+and 1.9 s of its residual net against 34. Nothing waits for the GPU but
+what reads a value back: `Matrix::to_host`, `Loss::value`.
+
+Its tests, like `cuda`'s, need a GPU: `nn_gpu/tests/lib.t` trains small
+models of every layer both ways and compares each output, loss, gradient
+and weight, to the bit, on random values and on values chosen to tie (a
+pool's greatest, the first) and to sum to `-0.0`.

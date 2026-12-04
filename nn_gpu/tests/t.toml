@@ -1,0 +1,8 @@
+libraries = ["alloc"]
+
+[dependencies]
+cuda = { path = "../../cuda" }
+matrix = { path = "../../matrix" }
+nn = { path = "../../nn" }
+nn_gpu = { path = ".." }
+rand = { path = "../../rand" }
