@@ -12,7 +12,7 @@
 use alloc::list::List;
 use core::num::{Float, checked_add, checked_mul};
 use core::ops::Range;
-use matrix::{Matrix, add, mul, mul_add};
+use matrix::{Matrix, add, mul, mul_nt};
 use rand::Rng;
 
 use crate::{Layer, bound, uniform, zero};
@@ -164,23 +164,27 @@ fn inside(
     if hi <= lo { None } else { Some(lo..hi) }
 }
 
-/// Adds an image's gradients to a convolution's weights' and biases': `dw
-/// += g pᵀ`, `g` the gradient of its output, a row a channel, and `p` its
-/// patches; and each bias's, the sum of its channel's, in order.
+/// Adds an image's gradients to a convolution's weights' and biases': to
+/// `dw`, `g pᵀ`, `g` the gradient of its output, a row a channel, and `p`
+/// its patches, a row a weight, each element added in order from 0, as
+/// `mul` adds; and to each of `db`, the sum of its channel's, in order from
+/// 0. The image's own, then added: so a GPU works out every image's at
+/// once, and gives the same bits.
 fn gradients_of<F: Float>(
     dw: &mut Matrix<F>,
     db: { d: &mut [F] | d.len() == dw.rows() },
     g: { g: &Matrix<F> | g.rows() == dw.rows() },
     p: { p: &Matrix<F> | p.rows() == dw.cols() && p.cols() == g.cols() },
 ) with {alloc, panic} ensures dw.rows() == old(dw.rows()) && dw.cols() == old(dw.cols()) {
-    mul_add(g, &p.transpose(), dw);
+    let t = mul_nt(g, p);
+    add(dw.as_mut_slice(), t.as_slice());
     for o in 0..g.rows() {
         let row = g.row(o);
-        let mut s = db[o];
+        let mut s = 0.0;
         for j in 0..row.len() {
             s = s + row[j];
         }
-        db[o] = s;
+        db[o] = db[o] + s;
     }
 }
 

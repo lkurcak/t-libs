@@ -517,3 +517,26 @@ fn math_is_the_cpus() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn buffers_copy_and_come_and_go() -> Result<(), Error> {
+    let ctx = Context::new(Device::get(0)?)?;
+    let xs = [1.5f32, -2.0, 0.25, 8.0];
+    let a = Buffer::from_slice(&ctx, xs.as_slice())?;
+    let b = a.copy()?;
+    a.discard();
+    let mut ys = [0.0f32; 4];
+    b.copy_to(ys.as_mut_slice())?;
+    for i in 0..4 {
+        assert(ys[i].to_bits() == xs[i].to_bits());
+    }
+    // Made and dropped, each from the pool, as a network's matrices are.
+    for n in 1..2000 {
+        let c: Buffer<u64> = Buffer::zeros(&ctx, n)?;
+        assert(c.len() == n);
+    }
+    let empty: Buffer<f32> = Buffer::zeros(&ctx, 0)?;
+    let none = empty.copy()?;
+    assert(none.len() == 0);
+    Ok(())
+}

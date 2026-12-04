@@ -51,6 +51,7 @@ use core::num::checked_mul;
 struct CuContext {}
 struct CuModule {}
 struct CuFunction {}
+struct CuMemPool {}
 
 extern fn cuInit(flags: u32) -> i32;
 extern fn cuGetErrorName(status: i32, name: &mut Ptr<u8>) -> i32;
@@ -78,6 +79,12 @@ extern fn cuFuncGetParamInfo(
 extern fn cuMemAlloc_v2(at: &mut u64, bytes: usize) -> i32;
 extern fn cuMemFree_v2(at: u64) -> i32;
 extern fn cuMemsetD8_v2(at: u64, value: u8, bytes: usize) -> i32;
+extern fn cuDeviceGetDefaultMemPool(pool: &mut Ptr<CuMemPool>, device: i32) -> i32;
+extern fn cuMemPoolSetAttribute(pool: Ptr<CuMemPool>, attribute: i32, value: &u64) -> i32;
+extern fn cuMemAllocAsync(at: &mut u64, bytes: usize, stream: Ptr<u8>) -> i32;
+extern fn cuMemFreeAsync(at: u64, stream: Ptr<u8>) -> i32;
+extern fn cuMemsetD8Async(at: u64, value: u8, bytes: usize, stream: Ptr<u8>) -> i32;
+extern fn cuMemcpyDtoDAsync_v2(dst: u64, src: u64, bytes: usize, stream: Ptr<u8>) -> i32;
 extern fn cuMemcpyHtoD_v2<T: Plain>(
     dst: u64,
     src: &[T],
@@ -111,6 +118,10 @@ const OUT_OF_MEMORY: i32 = 2;
 /// `cuDeviceGetAttribute`'s numbers for a compute capability's two parts.
 const CAPABILITY_MAJOR: i32 = 75;
 const CAPABILITY_MINOR: i32 = 76;
+
+/// `cuMemPoolSetAttribute`'s number for how much memory a pool keeps,
+/// freed, rather than giving it back to the driver.
+const RELEASE_THRESHOLD: i32 = 4;
 
 /// More parameters than a kernel can have: CUDA's limit is 32,764 bytes of
 /// them.
@@ -228,7 +239,12 @@ impl Device {
 /// It stays on the thread that made it, and each call made with it makes
 /// it current first, so a thread can have several. Dropping it frees all
 /// of it, after what borrows it, its modules and buffers.
-export struct Context { ctx: Ptr<CuContext> }
+///
+/// Its buffers come from the device's pool of memory, in the order of
+/// what's launched (`cuMemAllocAsync`), where the GPU has one: freeing one
+/// needn't wait for the GPU, as `cuMemFree` does, and the pool keeps what's
+/// freed for the next, so a buffer made and dropped each step is cheap.
+export struct Context { ctx: Ptr<CuContext>, pooled: bool }
 
 impl Context {
     /// A context on `device`, current on this thread.
@@ -236,7 +252,16 @@ impl Context {
         let mut ctx = Ptr::null();
         // SAFETY: `cuCtxCreate` writes the context's handle.
         status(unsafe { cuCtxCreate_v2(&mut ctx, 0, device.ordinal) })?;
-        Ok(Context { ctx })
+        let mut pool = Ptr::null();
+        let keep = 18446744073709551615u64;
+        // SAFETY: `cuDeviceGetDefaultMemPool` writes the device's pool's
+        // handle, or fails where the device has none; `cuMemPoolSetAttribute`
+        // reads the threshold, a `cuuint64_t`, as much as it may keep.
+        let pooled = unsafe {
+            cuDeviceGetDefaultMemPool(&mut pool, device.ordinal) == SUCCESS
+                && cuMemPoolSetAttribute(pool, RELEASE_THRESHOLD, &keep) == SUCCESS
+        };
+        Ok(Context { ctx, pooled })
     }
 
     /// Waits for everything launched to end, and says how the first that
@@ -530,18 +555,44 @@ impl<'c, T: Plain> Buffer<'c, T> {
         let mut at = 0;
         if bytes > 0 {
             enter(ctx.ctx)?;
-            // SAFETY: `cuMemAlloc` writes the address of `bytes` bytes of
-            // the GPU's, then `cuMemsetD8` sets each to 0.
+            // SAFETY: `cuMemAllocAsync` and `cuMemAlloc` write the address of
+            // `bytes` bytes of the GPU's, then `cuMemsetD8Async` and
+            // `cuMemsetD8` set each to 0, after what's launched before, and
+            // before what's launched after, on the same stream, the null one.
             unsafe {
-                status(cuMemAlloc_v2(&mut at, bytes))?;
-                if let Err(e) = status(cuMemsetD8_v2(at, 0, bytes)) {
-                    let _ = cuMemFree_v2(at);
-                    return Err(e);
+                if ctx.pooled {
+                    status(cuMemAllocAsync(&mut at, bytes, Ptr::null()))?;
+                    if let Err(e) = status(cuMemsetD8Async(at, 0, bytes, Ptr::null())) {
+                        let _ = cuMemFreeAsync(at, Ptr::null());
+                        return Err(e);
+                    }
+                } else {
+                    status(cuMemAlloc_v2(&mut at, bytes))?;
+                    if let Err(e) = status(cuMemsetD8_v2(at, 0, bytes)) {
+                        let _ = cuMemFree_v2(at);
+                        return Err(e);
+                    }
                 }
             }
         }
         let slice = [at, len as u64];
         Ok(Buffer { at, len, slice, ctx })
+    }
+
+    /// A buffer of copies of its values, made on the GPU, after what's
+    /// launched before.
+    export fn copy(&self) -> Result<{ b: Buffer<'c, T> | b.len() == self.len() }, Error> {
+        let b = Buffer::zeros(self.ctx, self.len)?;
+        let Some(bytes) = checked_mul(self.len, size_of::<T>()) else {
+            return Err(Error::Cuda(OUT_OF_MEMORY));
+        };
+        if bytes > 0 {
+            enter(self.ctx.ctx)?;
+            // SAFETY: both buffers have `len` values of `T`, `bytes` bytes,
+            // at their addresses, in the GPU's memory, and are distinct.
+            status(unsafe { cuMemcpyDtoDAsync_v2(b.at, self.at, bytes, Ptr::null()) })?;
+        }
+        Ok(b)
     }
 
     /// Copies of `src`'s values.
@@ -589,8 +640,15 @@ impl<'c, T> Discard for Buffer<'c, T> {
     fn discard(self) {
         if self.len > 0 && self.at != 0 && enter(self.ctx.ctx).is_ok() {
             // SAFETY: the memory is this buffer's, freed once, in its
-            // context.
-            let _ = unsafe { cuMemFree_v2(self.at) };
+            // context, as it was allocated: from the pool, once what's
+            // launched before on the null stream, which may use it, is done.
+            let _ = unsafe {
+                if self.ctx.pooled {
+                    cuMemFreeAsync(self.at, Ptr::null())
+                } else {
+                    cuMemFree_v2(self.at)
+                }
+            };
         }
     }
 }
