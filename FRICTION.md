@@ -543,13 +543,17 @@ checks, which wanted it anyway). t 0.117.0 frames a lend by the types it
 writes (step 109), so a concrete one would say it too; `Matrix<F>` stays
 generic, for `f64`.
 
-## `B: Layer<Num = A::Num>` — gap
+## `B: Layer<Num = A::Num>` — fixed in 0.135.0
 
-`struct Seq<A: Layer, B: Layer<Num = A::Num>>` says "an equality bound can
+`struct Seq<A: Layer, B: Layer<Num = A::Num>>` said "an equality bound can
 only say a projection is a type without projections in it (for now)". So
-`Seq` takes the float's type as a parameter of its own, `Seq<F, A:
-Layer<Num = F>, B: Layer<Num = F>>`, and a model's type says `f32` at every
-level: `Seq<f32, Linear<f32>, Seq<f32, Relu<f32>, Linear<f32>>>`.
+`Seq` took the float's type as a parameter of its own, `Seq<F, A:
+Layer<Num = F>, B: Layer<Num = F>>`, and a model's type said `f32` at every
+level: `Seq<f32, Linear<f32>, Seq<f32, Relu<f32>, Linear<f32>>>`. T 0.135.0
+takes an equality bound between projections (t-lang's step 127), and `Seq`
+is `Seq<A, B>`: `Seq<Linear<f32>, Seq<Relu<f32>, Linear<f32>>>`. `nn_gpu`'s
+`Seq` dropped its matrices' type `M` the same way, for `B: Layer<Batch =
+A::Batch>`.
 
 ## Equality bounds on a type parameter — fixed in 0.116.1
 

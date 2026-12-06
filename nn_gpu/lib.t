@@ -410,20 +410,20 @@ export trait Layer {
 
 /// Layer `a`, then layer `b` on what `a` made, as `nn::Seq`.
 #[derive(Discard where A: Discard, B: Discard)]
-export struct Seq<M: Shaped + Discard, A: Layer<Batch = M>, B: Layer<Batch = M>> {
+export struct Seq<A: Layer, B: Layer<Batch = A::Batch>> {
     a: A,
     b: { b: B | b.inputs() == a.outputs() },
     /// How many weights both have.
     count: { n: usize | n == a.parameters() + b.parameters() },
 }
 
-impl<M: Shaped + Discard, A: Layer<Batch = M>, B: Layer<Batch = M>> Seq<M, A, B> {
+impl<A: Layer, B: Layer<Batch = A::Batch>> Seq<A, B> {
     /// `a`, then `b`, which takes rows as wide as `a` makes. Panics if
     /// they have more weights between them than a `usize` counts.
     export fn new(
         a: A,
         b: { b: B | b.inputs() == a.outputs() },
-    ) -> { s: Seq<M, A, B> | s.inputs() == a.inputs() && s.outputs() == b.outputs() && s.parameters() == a.parameters() + b.parameters() }
+    ) -> { s: Seq<A, B> | s.inputs() == a.inputs() && s.outputs() == b.outputs() && s.parameters() == a.parameters() + b.parameters() }
     with panic
     {
         let Some(count) = checked_add(a.parameters(), b.parameters()) else {
@@ -433,8 +433,8 @@ impl<M: Shaped + Discard, A: Layer<Batch = M>, B: Layer<Batch = M>> Seq<M, A, B>
     }
 }
 
-impl<M: Shaped + Discard, A: Layer<Batch = M>, B: Layer<Batch = M>> Layer for Seq<M, A, B> {
-    type Batch = M;
+impl<A: Layer, B: Layer<Batch = A::Batch>> Layer for Seq<A, B> {
+    type Batch = A::Batch;
 
     #[measure]
     fn inputs(&self) -> usize { self.a.inputs() }
@@ -447,8 +447,8 @@ impl<M: Shaped + Discard, A: Layer<Batch = M>, B: Layer<Batch = M>> Layer for Se
 
     fn forward(
         &mut self,
-        x: { x: M | x.cols() == self.inputs() },
-    ) -> Result<{ y: M | y.rows() == x.rows() && y.cols() == old(self.outputs()) }, Error>
+        x: { x: A::Batch | x.cols() == self.inputs() },
+    ) -> Result<{ y: A::Batch | y.rows() == x.rows() && y.cols() == old(self.outputs()) }, Error>
     with {alloc, panic}
     {
         let h = self.a.forward(x)?;
@@ -457,15 +457,15 @@ impl<M: Shaped + Discard, A: Layer<Batch = M>, B: Layer<Batch = M>> Layer for Se
 
     fn backward(
         &mut self,
-        dy: { dy: M | dy.cols() == self.outputs() },
-    ) -> Result<{ dx: M | dx.rows() == dy.rows() && dx.cols() == old(self.inputs()) }, Error>
+        dy: { dy: A::Batch | dy.cols() == self.outputs() },
+    ) -> Result<{ dx: A::Batch | dx.rows() == dy.rows() && dx.cols() == old(self.inputs()) }, Error>
     with {alloc, panic}
     {
         let dh = self.b.backward(dy)?;
         self.a.backward(dh)
     }
 
-    fn learn(&mut self, dy: { dy: M | dy.cols() == self.outputs() }) -> Result<(), Error>
+    fn learn(&mut self, dy: { dy: A::Batch | dy.cols() == self.outputs() }) -> Result<(), Error>
     with {alloc, panic}
     {
         let dh = self.b.backward(dy)?;

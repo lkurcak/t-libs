@@ -135,23 +135,24 @@ export trait Layer {
 /// Layer `a`, then layer `b` on what `a` made.
 ///
 /// `b` takes rows as wide as `a` makes, which the struct keeps: a model
-/// whose layers don't fit is refused where it's made.
+/// whose layers don't fit is refused where it's made. Their numbers are of
+/// one type, `A`'s, which the bound on `B` says.
 #[derive(Discard where A: Discard, B: Discard)]
-export struct Seq<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> {
+export struct Seq<A: Layer, B: Layer<Num = A::Num>> {
     a: A,
     b: { b: B | b.inputs() == a.outputs() },
     /// How many weights both have.
     count: { n: usize | n == a.parameters() + b.parameters() },
 }
 
-impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Seq<F, A, B> {
+impl<A: Layer, B: Layer<Num = A::Num>> Seq<A, B> {
     /// `a`, then `b`, which takes rows as wide as `a` makes. Panics if
     /// they have more weights between them than a `usize` counts, which no
     /// memory holds.
     export fn new(
         a: A,
         b: { b: B | b.inputs() == a.outputs() },
-    ) -> { s: Seq<F, A, B> | s.inputs() == a.inputs() && s.outputs() == b.outputs() && s.parameters() == a.parameters() + b.parameters() }
+    ) -> { s: Seq<A, B> | s.inputs() == a.inputs() && s.outputs() == b.outputs() && s.parameters() == a.parameters() + b.parameters() }
     with panic
     {
         let Some(count) = checked_add(a.parameters(), b.parameters()) else {
@@ -167,8 +168,8 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Seq<F, A, B> {
     export fn second(&self) -> &B { &self.b }
 }
 
-impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
-    type Num = F;
+impl<A: Layer, B: Layer<Num = A::Num>> Layer for Seq<A, B> {
+    type Num = A::Num;
 
     #[measure]
     fn inputs(&self) -> usize { self.a.inputs() }
@@ -178,8 +179,8 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
 
     fn forward(
         &mut self,
-        x: { x: Matrix<F> | x.cols() == self.inputs() },
-    ) -> { y: Matrix<F> | y.rows() == x.rows() && y.cols() == old(self.outputs()) }
+        x: { x: Matrix<A::Num> | x.cols() == self.inputs() },
+    ) -> { y: Matrix<A::Num> | y.rows() == x.rows() && y.cols() == old(self.outputs()) }
     with {alloc, panic}
     {
         let h = self.a.forward(x);
@@ -188,20 +189,22 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
 
     fn backward(
         &mut self,
-        dy: { dy: Matrix<F> | dy.cols() == self.outputs() },
-    ) -> { dx: Matrix<F> | dx.rows() == dy.rows() && dx.cols() == old(self.inputs()) }
+        dy: { dy: Matrix<A::Num> | dy.cols() == self.outputs() },
+    ) -> { dx: Matrix<A::Num> | dx.rows() == dy.rows() && dx.cols() == old(self.inputs()) }
     with {alloc, panic}
     {
         let dh = self.b.backward(dy);
         self.a.backward(dh)
     }
 
-    fn learn(&mut self, dy: { dy: Matrix<F> | dy.cols() == self.outputs() }) with {alloc, panic} {
+    fn learn(&mut self, dy: { dy: Matrix<A::Num> | dy.cols() == self.outputs() })
+    with {alloc, panic}
+    {
         let dh = self.b.backward(dy);
         self.a.learn(dh);
     }
 
-    fn step(&mut self, rate: F) {
+    fn step(&mut self, rate: A::Num) {
         self.a.step(rate);
         self.b.step(rate);
     }
@@ -209,18 +212,18 @@ impl<F: Float, A: Layer<Num = F>, B: Layer<Num = F>> Layer for Seq<F, A, B> {
     #[measure]
     fn parameters(&self) -> usize { self.count }
 
-    fn save(&self, to: &mut List<F>) with alloc {
+    fn save(&self, to: &mut List<A::Num>) with alloc {
         self.a.save(to);
         self.b.save(to);
     }
 
-    fn load(&mut self, from: { w: &[F] | w.len() == self.parameters() }) {
+    fn load(&mut self, from: { w: &[A::Num] | w.len() == self.parameters() }) {
         let n = self.a.parameters();
         self.a.load(from.slice(0..n));
         self.b.load(from.slice(n..from.len()));
     }
 
-    fn take_gradients(&mut self, to: &mut List<F>) with alloc {
+    fn take_gradients(&mut self, to: &mut List<A::Num>) with alloc {
         self.a.take_gradients(to);
         self.b.take_gradients(to);
     }
