@@ -344,9 +344,7 @@ fn squared_error_gradient() {
 }
 
 /// A small model: a convolution, then two dense layers.
-fn model(
-    rng: &mut Rng,
-) -> Seq<f64, Conv2d<f64>, Seq<f64, Relu<f64>, Seq<f64, MeanPool<f64>, Linear<f64>>>> {
+fn model(rng: &mut Rng) -> Seq<Conv2d<f64>, Seq<Relu<f64>, Seq<MeanPool<f64>, Linear<f64>>>> {
     let conv = Conv2d::new(4, 4, 1, 2, 3, 1, rng);
     Seq::new(
         conv,
