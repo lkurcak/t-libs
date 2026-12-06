@@ -680,6 +680,10 @@ the error appears in the first dependent with a refined field.
 `Adam::with(rate, beta1, beta2, eps)` is a syntax error, "expected `;` or
 `}`, found `::`" at the call, which doesn't say why: it's `Adam::tuned`.
 
+**Fixed in t 0.133.0 (step 125):** T's own keywords, `with` among them,
+are names wherever a name can be. `Adam::tuned` keeps its name, as t-maze
+calls it.
+
 ### What worked — works
 
 - The flat weights, Adam, `policy_gradient` and `squared_error` checked
