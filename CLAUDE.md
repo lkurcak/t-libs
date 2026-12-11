@@ -2,9 +2,9 @@
 
 Libraries written in T (the repo was t-hashmap until 2026-11-07). Each package is
 a directory with a `lib.t` (dependents name it by `subdirectory`, t
-0.66.0+): the hash map in `hashmap/`, the grid in `grid/`, the binary
-heap in `heap/`, the graph in `graph/` (which depends on `heap` by
-path), random numbers in `rand/` (core only), a terminal's keys and
+0.66.0+): the hash map in `hashmap/`, the grid in `grid/`, the graph in
+`graph/` (its heap and queue are alloc's since t 0.139.0, when `heap/`
+moved there), random numbers in `rand/` (core only), a terminal's keys and
 other screen in `term/` (std), matrices of floats in `matrix/` and neural
 networks in `nn/` (which depends on `matrix` and `rand` by path; t-mnist,
 `~/repos/tooling/t-mnist`, trains them on MNIST, and t-maze's agent learns

@@ -15,11 +15,12 @@
 //! there. Nodes aren't removed, so a node's number stays good: every
 //! edge's target, and every node a search gives, says so in its type.
 
+use alloc::deque::Deque;
+use alloc::heap::Heap;
 use alloc::list::List;
 use alloc::raw::out_of_memory;
 use core::num::checked_add;
 use core::slice::Iter;
-use heap::Heap;
 
 /// A node's value and the edges that leave it: each the node it goes to,
 /// an `I`, and the edge's value.
@@ -140,16 +141,14 @@ impl<N, E> Graph<N, E> {
         // itself.
         let mut parent: List<Option<{ p: usize | p < n }>> = List::filled(n, None);
         parent.set(from, Some(from));
-        let mut queue: List<{ v: usize | v < n }> = List::new();
-        queue.push(from);
-        let mut next: usize = 0;
-        while next < queue.len() && parent[to].is_none() {
-            let v = queue[next];
-            next = next + 1;
+        let mut queue: Deque<{ v: usize | v < n }> = Deque::new();
+        queue.push_back(from);
+        while parent[to].is_none() {
+            let Some(v) = queue.pop_front() else { break };
             for (t, _) in self.nodes[v].out.iter() {
                 if parent[*t].is_none() {
                     parent.set(*t, Some(v));
-                    queue.push(*t);
+                    queue.push_back(*t);
                 }
             }
         }
@@ -240,9 +239,9 @@ impl<N, E> Graph<N, E> {
         let mut done = List::filled(n, false);
         cost.set(start, Some(0));
         parent.set(start, Some(start));
-        // Entries `(cost, node)`, cheapest first: each node is one.
-        let mut todo: Heap<(u64, { v: usize | v < n })> = Heap::new();
-        todo.push((0, start));
+        // Each node by the cost of a path to it, cheapest first.
+        let mut todo: Heap<u64, { v: usize | v < n }> = Heap::new();
+        todo.push(0, start);
         while let Some((d, v)) = todo.pop() {
             if done[v] {
                 continue;
@@ -257,7 +256,7 @@ impl<N, E> Graph<N, E> {
                 if better {
                     cost.set(*t, Some(c));
                     parent.set(*t, Some(v));
-                    todo.push((c, *t));
+                    todo.push(c, *t);
                 }
             }
         }

@@ -1,4 +1,2 @@
 libraries = ["alloc"]
 
-[dependencies]
-heap = { path = "../heap" }
