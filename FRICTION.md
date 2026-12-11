@@ -506,6 +506,11 @@ stays, and step 51's division facts. Tuples' derived `Ord` (t 0.74.0)
 makes Dijkstra's `(cost, node)` entries one line, and a heap of linear
 values works, as `free_with` uses them up.
 
+Since t 0.139.0 the heap is alloc's, `alloc::heap::Heap<P, V>`, with
+priorities apart from values (t-lang step 131, which Advent of Code's
+tenth day asked for: its search's states weren't to be compared), and
+`heap/` is gone; the graph's entries are `push(cost, node)`.
+
 ## What worked — works
 
 - Nested closures capturing `&mut self`, through effect-polymorphic

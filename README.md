@@ -2,8 +2,8 @@
 
 Libraries for [T](https://github.com/lkurcak/t-lang). Each is a package in
 a directory of its own, which a dependent names as its `subdirectory`.
-There's a hash map in `hashmap/`, a grid in `grid/`, a binary heap in
-`heap/`, a directed graph in `graph/`, random numbers in `rand/`, a
+There's a hash map in `hashmap/`, a grid in `grid/`, a directed graph in
+`graph/`, random numbers in `rand/`, a
 terminal's keys and other screen in `term/`, matrices of floats in
 `matrix/`, neural networks in `nn/`, an NVIDIA GPU, through CUDA, in
 `cuda/`, and `nn`'s networks on one in `nn_gpu/`. It's also an experiment: what writing a library's
@@ -77,29 +77,10 @@ it is `unsafe`, and nothing panics.
 
 ## The heap
 
-```toml
-heap = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "heap" }
-```
-
-```text
-use heap::Heap;
-
-let mut h = Heap::new();
-h.push(3);
-h.push(1);
-h.pop()                                     // Some(1): least first
-```
-
-- `Heap<T>`: `new`, `from_list` (in linear time), `len`, `is_empty`,
-  `peek`, `push`, `pop`, `into_sorted`, `as_slice`, `free_with`. Pushing
-  and popping need `T: Ord`; tuples order by their first element, then
-  the next, so `(cost, node)` pops the cheapest. An empty heap may be
-  dropped whatever its values are, so one of values that aren't `Discard`
-  may be emptied by `pop` and then dropped.
-
-A binary heap in a list. The checker proves every index in moving a
-value up or down the tree inside the list, so nothing in it panics, and
-nothing is `unsafe`.
+The binary heap that was here, `heap::Heap<T>`, is alloc's since t
+0.139.0, as `alloc::heap::Heap<P, V>`: `push(p, v)` and `pop()` giving
+`(p, v)`, least priority first, comparing priorities alone, so a value
+needn't be `Ord`. The graph uses it.
 
 ## The graph
 
@@ -130,8 +111,9 @@ the number it gives and that there's one more node after, so a graph is
 built with no checks. Nodes aren't removed, so a node's number stays
 good: each edge's target, and each node a search gives, paths' too, says
 in its type that it's less than `node_count()`, so a dependent uses them
-with no checks either. It depends on `heap` (by path, inside this
-repository). Nothing in it is `unsafe`, and nothing panics.
+with no checks either. Its searches keep their queue in alloc's `Deque`
+and Dijkstra's frontier in alloc's `Heap`. Nothing in it is `unsafe`, and
+nothing panics.
 
 ## Random numbers
 
