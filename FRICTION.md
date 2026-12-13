@@ -721,6 +721,12 @@ works is a field `lent: &'a [u8]` of `core::slice::empty()`, a slice of
 any lifetime. `Function<'m>` holds `&'m Ptr<CuModule>` for the same
 reason.
 
+**Fixed in t 0.139.4:** a lifetime parameter no field mentions borrows for
+as long as it says, as a field `&'a ()` would, and a type parameter is
+held, as a field `T` would be (lemma V1 of t-lang's
+docs/05-ownership.md). `Arg` has no `lent`, nor `Function` its `module`:
+a `Function` that outlives its `Module` is refused all the same.
+
 ### `Plain` — works
 
 `cuMemcpyDtoH` writing a `&mut [T]` of any `Plain` `T`, imported once,
