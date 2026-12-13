@@ -370,7 +370,7 @@ impl<'c> Module<'c> {
             },
             None => None,
         };
-        Ok(Function { f, sizes, params, ctx: self.ctx.ctx, module: &self.module })
+        Ok(Function { f, sizes, params, ctx: self.ctx.ctx })
     }
 }
 
@@ -394,7 +394,6 @@ export struct Function<'m> {
     /// What each parameter is, as T's compiler says, of a kernel of T's.
     params: Option<List<Param>>,
     ctx: Ptr<CuContext>,
-    module: &'m Ptr<CuModule>,
 }
 
 /// Whether `arg` is what a kernel of T's takes for parameter `p`: a buffer
@@ -490,7 +489,7 @@ impl<'m> Function<'m> {
 /// a launch starts, as many bytes as it takes; or a buffer, its address
 /// and length, which only a `Buffer` gives.
 #[derive(Copy, Discard)]
-export struct Arg<'a> { at: Ptr<u8>, size: usize, kind: Kind, lent: &'a [u8] }
+export struct Arg<'a> { at: Ptr<u8>, size: usize, kind: Kind }
 
 /// What an argument is: a value, or a buffer to read or to write, of
 /// elements that many bytes each.
@@ -501,7 +500,7 @@ impl<'a> Arg<'a> {
     /// `x`, as an argument, a value.
     export fn of<T: Plain>(x: &'a T) -> Arg<'a> {
         let at = Ptr::to(x).cast();
-        Arg { at, size: size_of::<T>(), kind: Kind::Value, lent: core::slice::empty() }
+        Arg { at, size: size_of::<T>(), kind: Kind::Value }
     }
 }
 
@@ -541,7 +540,7 @@ impl<'c, T: Plain> Buffer<'c, T> {
     /// `kind` of argument.
     fn slice_arg(&self, kind: Kind) -> Arg<'_> {
         let a = Arg::of(&self.slice);
-        Arg { at: a.at, size: a.size, kind, lent: a.lent }
+        Arg { at: a.at, size: a.size, kind }
     }
 
     /// `len` values whose bytes are all 0: `0` or `0.0`.
