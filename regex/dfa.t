@@ -280,6 +280,15 @@ impl Dfa {
         dfa
     }
 
+    /// Makes it what `new` makes. A call of its own, as T's C sets each
+    /// local of a function to zero where it starts: a `Dfa` made in a
+    /// search's function would be 4 KB zeroed at every search.
+    pub fn renew(&mut self, id: u64, prog: &Prog, first: bool, full: { f: usize | f <= MOST })
+    with alloc
+    {
+        *self = Dfa::new(id, prog, first, full);
+    }
+
     /// How many instructions the program has.
     #[measure]
     pub fn size(&self) -> usize { self.seen.len() }
@@ -809,7 +818,7 @@ pub fn is_match(re: &Regex, cache: &mut Cache, hay: &[u8]) -> bool with alloc {
     let Some(from) = next_start(re, hay, 0, &mut needle) else { return false };
     let prog = &re.nfa.prog;
     if !cache.fwd.is_for(re.id, prog) {
-        cache.fwd = Dfa::new(re.id, prog, true, cache.full);
+        cache.fwd.renew(re.id, prog, true, cache.full);
     }
     if !cache.fwd.gave_up() && cache.fwd.size() == prog.insts.len() {
         if let Ok(end) = cache.fwd.forward(prog, re.nfa.unanchored, hay, from, true) {
@@ -840,11 +849,11 @@ pub fn find(
     let Some(from) = next_start(re, hay, at, &mut needle) else { return None };
     let prog = &re.nfa.prog;
     if !cache.fwd.is_for(re.id, prog) {
-        cache.fwd = Dfa::new(re.id, prog, true, cache.full);
+        cache.fwd.renew(re.id, prog, true, cache.full);
     }
     let rprog = &re.rev.prog;
     if !cache.rev.is_for(re.id, rprog) {
-        cache.rev = Dfa::new(re.id, rprog, false, cache.full);
+        cache.rev.renew(re.id, rprog, false, cache.full);
     }
     if !cache.fwd.gave_up()
         && !cache.rev.gave_up()

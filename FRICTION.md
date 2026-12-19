@@ -964,7 +964,7 @@ one instruction.
 threads at a place made a state the first time a search reaches them, a
 row of next states for each, found as they're taken. It took t-grep's
 `[A-Za-z0-9_]{5}\s+[A-Za-z0-9_]{5}\s+[A-Za-z0-9_]{5}` over Linux's 1.6 GB
-from 87 s to 4.6 on one thread, where ripgrep takes 3.5.
+from 87 s to 3.6 on one thread, where ripgrep takes 3.4.
 
 ### A table whose next states are rows of it — works
 
@@ -1010,12 +1010,18 @@ assignment to what they name be proved.
 `next` gives: a type alias can't take an expression, `Next<trans.len()>`,
 and one that names a field can't be written outside the struct.
 
-### Byte classes, and how long a loop takes — unsure
+### Every local zeroed where its function starts — gap
 
-Rows of a column for each class of bytes that no instruction tells apart,
-eight for the pattern above, where 257 columns took 33 times the memory.
-Over one 157 MB file both search at 1.2 ns a byte; line by line, in
-t-grep, the classes took 4.6 s over Linux's tree where 257 columns took
-4.3, and 257 columns with no class looked up, the byte the column, 5.6:
-what moves the time is where the C compiler puts the loop, not what's in
-it. The classes stay, for the states they let a cache keep.
+T's C sets each local of a function to zero where the function starts,
+so that nothing reads what was never written. `dfa::is_match` had a
+`Dfa`, 4 KB with its two arrays of a byte's class, made only when the
+regex changes, `cache.fwd = Dfa::new(..)`; clang zeroed it on every call
+all the same, a `memset` of 4 KB for each line t-grep searched. Line by
+line over Linux's tree that was 4.6 s where 3.6 is the search, and `-c
+-v e` over t-lang's, where a literal answers and no DFA is made, 0.055
+where it was 0.048. Made in a method of its own, `Dfa::renew`, whose
+locals are set where it's called, it costs nothing. It had also made
+rows of a column for each class of bytes, eight for the pattern above,
+look slower than 257 columns, whose `Dfa` was smaller: over one 157 MB
+file both search at 1.2 ns a byte, and the classes keep 25 times the
+states in a cache's 4 MB.
