@@ -220,6 +220,72 @@ fn every_match() {
     assert_eq(found.as_slice(), [1, 2, 4, 6, 8, 11].as_slice());
 }
 
+/// A pattern with literals, which are looked for before the VM is run:
+/// in long haystacks, past what's looked at eight bytes at a time, and
+/// where the bytes of a class's chars are of more than one set.
+#[test]
+fn literals_first() {
+    let long = "0123456789 0123456789 0123456789 0123456789 PM_RESUME";
+    assert_eq(&find("PM_RESUME", long), &Some((44, 53)));
+    assert_eq(&find("PM_RESUMED", long), &None);
+    assert_eq(&find("(?i)pm_resume", long), &Some((44, 53)));
+    assert_eq(
+        &find("(?i)pm_Resume", "0123456789 0123456789 0123456789 pm_rEsUmE"),
+        &Some((33, 42)),
+    );
+    // A run inside, which every match holds: the match starts before it.
+    assert_eq(&find("[A-Z]+_RESUME", long), &Some((44, 53)));
+    assert_eq(
+        &find("[A-Z]+_RESUME", "x_RESUME 0123456789 0123456789 0123456789 AB_RESUME"),
+        &Some((42, 51)),
+    );
+    assert_eq(&find("[A-Z]+_RESUME", "x_RESUME 0123456789 0123456789 0123456789 ab_RESUME"), &None);
+    // A run that starts every match, with more after it.
+    assert_eq(
+        &find("fn [a-z_]+\\(", "fn 0123456789 0123456789 0123456789 fn main()"),
+        &Some((36, 44)),
+    );
+    // Alternatives, the leftmost, then the one the pattern prefers.
+    assert_eq(
+        &find("Refine|Checker|Walk", "0123456789 0123456789 0123456789 Walk Checker"),
+        &Some((33, 37)),
+    );
+    assert_eq(&find("Ref|Refine", "0123456789 0123456789 0123456789 Refine"), &Some((33, 36)));
+    assert_eq(&find("Refine|Ref", "0123456789 0123456789 0123456789 Refine"), &Some((33, 39)));
+    assert_eq(&find("bcd|abc", "0123456789 0123456789 0123456789 abcd"), &Some((33, 36)));
+    // A place before or after a literal still has to hold.
+    assert_eq(&find("\\bfoo", "0123456789 0123456789 0123456789 xfoo foo"), &Some((38, 41)));
+    assert_eq(&find("^abc", "0123456789 0123456789 0123456789 abc"), &None);
+    assert_eq(&find("a\\bb", "0123456789 0123456789 0123456789 ab a b"), &None);
+    // `[é-ō]` is `\xC3` then `\xA9` to `\xBF`, or `\xC4` then any
+    // continuation byte, or `\xC5` then `\x80` to `\x8D`: `Í`, `\xC3\x8D`,
+    // has a byte of each place's bytes, and isn't one of its chars.
+    assert_eq(&find("[é-ō]", "0123456789 0123456789 0123456789 Í"), &None);
+    assert_eq(&find("[é-ō]", "0123456789 0123456789 0123456789 Í ő ō"), &Some((39, 41)));
+    assert_eq(&find("[éō]x", "0123456789 0123456789 0123456789 Íx ōx"), &Some((37, 40)));
+    let re = Regex::new("PM_RESUME").unwrap();
+    assert_eq(&re.find_at(long.as_bytes(), 45), &None);
+    assert(!re.is_match(b"PM_RESUM"));
+}
+
+/// Where a match can be is found by its literals, or the bytes it starts
+/// with: no match ends before it.
+#[test]
+fn candidates() {
+    let hay = b"one\ntwo PM_RESUME\nthree";
+    let re = Regex::new("PM_RESUME").unwrap();
+    assert_eq(&re.candidate(hay, 0), &Some(8));
+    assert_eq(&re.candidate(hay, 9), &None);
+    let re = Regex::new("[A-Z]+_RESUME").unwrap();
+    assert_eq(&re.candidate(hay, 0), &Some(10));
+    let re = Regex::new("[0-9]+").unwrap();
+    assert_eq(&re.candidate(b"ab 12", 0), &Some(3));
+    assert_eq(&re.candidate(b"ab cd", 0), &None);
+    // One that can be empty matches anywhere.
+    let re = Regex::new("x*").unwrap();
+    assert_eq(&re.candidate(b"ab", 1), &Some(1));
+}
+
 /// Patterns that are wrong, and where.
 #[test]
 fn errors() {

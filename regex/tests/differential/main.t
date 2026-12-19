@@ -1,7 +1,8 @@
 //! Reads cases, a line each, `PATTERN HAYSTACK FLAGS AT`, the first two in
 //! hexadecimal, and writes where each pattern first matches from `AT` on,
 //! `START END`, or `none`, or `error`: what `differential.py` compares with
-//! Rust's regex and Python's `re`. `is_match` must say what `find` does.
+//! Rust's regex and Python's `re`. `is_match` must say what `find` does,
+//! and no part of the haystack that ends before `candidate` may match.
 
 use alloc::list::List;
 use alloc::string::String;
@@ -37,6 +38,10 @@ fn main(os: std::Os) -> Result<(), std::io::Error> {
                     out.line("is_match disagrees")?;
                     continue;
                 }
+                if !before_candidate(&re, &mut cache, hay, at) {
+                    out.line("a match before the candidate")?;
+                    continue;
+                }
                 match found {
                     Some(m) => out.line(&f"{m.start} {m.end}")?,
                     None => out.line("none")?,
@@ -45,6 +50,36 @@ fn main(os: std::Os) -> Result<(), std::io::Error> {
         }
     }
     Ok(())
+}
+
+/// Whether no part of `hay` from `at` on that ends before where
+/// `re.candidate` says, searched as a haystack of its own, has a match, nor
+/// any part from `at` on if it says `None`: each part of a short haystack,
+/// and of a long one those that start at `at`, or end at the last place.
+fn before_candidate(
+    re: &Regex,
+    cache: &mut Cache,
+    hay: &[u8],
+    at: { a: usize | a <= hay.len() },
+) -> bool {
+    let (end, last) = match re.candidate(hay, at) {
+        Some(c) if c == at => return true,
+        Some(c) => (c - 1, c - 1),
+        None => (hay.len(), hay.len()),
+    };
+    let mut a = at;
+    while a <= end {
+        let mut b = a;
+        while b <= end {
+            let every = hay.len() <= 16;
+            if (every || a == at || b == last) && cache.is_match(re, hay.slice(a..b)) {
+                return false;
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    true
 }
 
 /// The bytes `s` spells in hexadecimal.

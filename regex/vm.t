@@ -12,7 +12,7 @@
 use alloc::list::List;
 use core::mem::{replace, swap};
 use crate::{Match, Regex};
-use crate::compile::{Inst, Nfa, Prog};
+use crate::compile::{Inst, Prog};
 use crate::parse::Look;
 
 /// A thread: the instruction it's at, and where its match started.
@@ -46,7 +46,7 @@ impl Cache {
     /// `re.is_match(hay)`, with what this cache keeps from the last search,
     /// so it allocates less.
     export fn is_match(&mut self, re: &Regex, hay: &[u8]) -> bool with alloc {
-        search(&re.nfa, self, hay, 0, true).is_some()
+        search(re, self, hay, 0, true).is_some()
     }
 
     /// `re.find_at(hay, at)`, with what this cache keeps from the last
@@ -56,9 +56,7 @@ impl Cache {
         re: &Regex,
         hay: &[u8],
         at: { a: usize | a <= hay.len() },
-    ) -> Option<{ m: Match | m.end <= hay.len() }> with alloc {
-        search(&re.nfa, self, hay, at, false)
-    }
+    ) -> Option<{ m: Match | m.end <= hay.len() }> with alloc { search(re, self, hay, at, false) }
 }
 
 impl Threads {
@@ -144,16 +142,66 @@ fn is_word(b: u8) -> bool with {} {
     (b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || b == b'_' || (b >= b'a' && b <= b'z')
 }
 
-/// The first match of `nfa` in `hay` that starts at `at` or after, the
+/// Where a match of `re` in `hay` from `pos` on can start, the first
+/// such place, when no thread is alive: at the next needle, if every match
+/// starts with one; at the next byte a match can start with; or `None` if
+/// there's none, or if no needle a match must hold is ahead. `needle` is
+/// where one was last found, so that it's looked for again only once the
+/// search is past it.
+fn next_start(
+    re: &Regex,
+    hay: &[u8],
+    pos: { p: usize | p <= hay.len() },
+    needle: &mut Option<usize>,
+) -> Option<{ p: usize | p >= pos && p <= hay.len() }> with {} {
+    if let Some(l) = &re.lits {
+        if l.prefix {
+            return match l.find(hay, pos) {
+                Some(m) => Some(m.start),
+                None => None,
+            };
+        }
+        let behind = match *needle {
+            Some(q) => q < pos,
+            None => true,
+        };
+        if behind {
+            match l.find(hay, pos) {
+                Some(m) => *needle = Some(m.start),
+                None => return None,
+            }
+        }
+    }
+    if let Some(f) = &re.first {
+        return match f.find(hay, pos) {
+            Some(i) => Some(i),
+            None => None,
+        };
+    }
+    Some(pos)
+}
+
+/// The first match of `re` in `hay` that starts at `at` or after, the
 /// leftmost and the one the pattern prefers; or, if `earliest`, the
 /// first found, which ends first, and may not be that one.
 pub fn search(
-    nfa: &Nfa,
+    re: &Regex,
     cache: &mut Cache,
     hay: &[u8],
     at: { a: usize | a <= hay.len() },
     earliest: bool,
 ) -> Option<{ m: Match | m.end <= hay.len() }> with alloc {
+    if let Some(l) = &re.lits {
+        if l.exact {
+            // The pattern is the needles: the first found is the match,
+            // and the first that matches, so the earliest too.
+            return match l.find(hay, at) {
+                Some(m) => Some(m),
+                None => None,
+            };
+        }
+    }
+    let nfa = &re.nfa;
     let prog = &nfa.prog;
     let n = prog.insts.len();
     // The cache's lists, all `false`, if they're as long as this needs.
@@ -165,6 +213,7 @@ pub fn search(
     let mut next = Threads { at, on: b, items: List::new(), stack: List::new() };
     let mut found: Option<{ m: Match | m.end <= hay.len() }> = None;
     let mut pos = at;
+    let mut needle: Option<usize> = None;
     loop invariant cur.size() == n
         && next.size() == n
         && cur.at == pos
@@ -172,6 +221,13 @@ pub fn search(
         && pos <= hay.len()
         && n == prog.insts.len()
     {
+        if found.is_none() && cur.items.is_empty() {
+            // No thread is alive, so a match starts no sooner than where
+            // one can: a thread started before it would die without one.
+            let Some(p) = next_start(re, hay, pos, &mut needle) else { break };
+            cur.clear(p);
+            pos = p;
+        }
         if found.is_none() {
             // A new thread, the least preferred, as it starts last.
             cur.add(prog, nfa.start, pos, here(hay, pos));

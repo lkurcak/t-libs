@@ -845,7 +845,7 @@ and compare a ReLU's output; each of the three fails them.
 
 ## Regular expressions — against 0.144.0
 
-`regex`, on bytes, for a grep of T's (t-lang's `backlog/grep.md`): a
+`regex`, on bytes, for a grep of T's (t-grep): a
 parser, char classes split into UTF-8's byte sequences, an NFA compiled
 back to front, and a Pike VM. Each index into the program and into the
 haystack is proved, and nothing in it says `with panic`.
@@ -926,10 +926,33 @@ d` may overflow; the parser has its own `digit`, an `Option<{ d: u32 | d <
 A class's ranges are put in order by an insertion sort of `class.t`'s own:
 neither core's slices nor alloc's lists sort.
 
-### Speed — unsure
+### Speed — works, with literals
 
 Line by line, `Cache::is_match` on each of 92,000 lines (3.6 MB of
-t-lang's Rust), compiled with `--release`: 90 to 140 ms, where `grep -cP`
-takes 4 to 5 and Python's `re` 30 to 90, every count the same. It has no
-literal to skip to and keeps a list of threads at each byte: the
-algorithm's, which the grep's timing step looks at, more than T's.
+t-lang's Rust), compiled with `--release`, took 90 to 140 ms, where `grep
+-cP` takes 4 to 5 and Python's `re` 30 to 90: the VM stepped through every
+byte, 20 to 25 ns each. Now a search looks first for the literals every
+match holds (`literal.t`), with `memchr`, and runs the VM only from where
+one is, or not at all where the pattern is nothing but them: t-grep, on
+one thread, takes 0.032 s for `-c Checker` over t-lang's 14 MB where it took
+0.37, and ripgrep 0.036. A needle is a set of bytes at each place, so `(?i)`
+and an alternation of literals are needles too, and each is looked for at
+its rarest place, by a table of how often each byte is in text. A pattern
+with no literal, as `[A-Za-z0-9_]{5}\s+…`, still steps the VM through each
+byte where a match can start: a lazy DFA is next for that (t-lang's
+`backlog/regex-speed.md`).
+
+### Eight bytes at a time — works
+
+`memchr` reads a slice as `u64`s and tells a byte that's 0 with `!(((x &
+0x7F..) + 0x7F..) | x | 0x7F..)`, all of it checked as written: that eight
+bytes shifted into a `u64` fit, as a `u8` is at most 255, and that the sum
+can't overflow, as `x & m` is at most `m`. 0.06 ns a byte, a loop over each
+0.47, glibc's `memchr`, with vector instructions, 0.016.
+
+### No count of trailing zeros — gap
+
+core has no `trailing_zeros`, `leading_zeros` or `count_ones`, so `memchr`
+finds which of eight bytes is the first it's after by multiplying the mask's
+lowest bit by `0x0001020304050607` (`first`), where a machine's `tzcnt` is
+one instruction.

@@ -26,8 +26,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORACLE = os.path.join(HERE, "oracle", "target", "release", "oracle")
 # Chars of haystacks and literals: few, so that patterns match often, with
-# some of each length of UTF-8, and some that are special.
-CHARS = list("abcAB_1 .-") + ["é", "É", "€", "😀"]
+# some of each length of UTF-8, and some that are special. `ō`'s UTF-8 and
+# `é`'s differ in both bytes, and `Í` is the first of one and the second of
+# the other: a class of `é` and `ō` isn't a byte of one set, then one of
+# another, as `[éÉ]` is.
+CHARS = list("abcAB_1 .-") + ["é", "É", "ō", "Í", "€", "😀"]
 # Bytes that aren't UTF-8, put in some haystacks for Rust alone.
 BAD = [b"\xff", b"\x80", b"\xc3", b"\xed\xa0\x80"]
 META = set("\\.[](){}|*+?^$")
@@ -179,9 +182,12 @@ def main():
     for _ in range(n):
         ci = r.random() < 0.2
         ours, rust, py = gen(r, 0, ci)
-        hay = "".join(r.choice(CHARS) for _ in range(r.randint(0, 12)))
+        # Some long, for what's looked for eight bytes at a time.
+        longest = 80 if r.random() < 0.25 else 12
+        hay = "".join(r.choice(CHARS) for _ in range(r.randint(0, longest)))
         raw = hay.encode()
-        utf8 = True
+        # Python's backtracking can take years on a long one.
+        utf8 = len(hay) <= 12
         if r.random() < 0.2:
             at = r.randint(0, len(raw))
             raw = raw[:at] + r.choice(BAD) + raw[at:]

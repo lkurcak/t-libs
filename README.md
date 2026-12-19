@@ -6,8 +6,9 @@ There's a hash map in `hashmap/`, a grid in `grid/`, a directed graph in
 `graph/`, random numbers in `rand/`, a
 terminal's keys and other screen in `term/`, matrices of floats in
 `matrix/`, neural networks in `nn/`, an NVIDIA GPU, through CUDA, in
-`cuda/`, `nn`'s networks on one in `nn_gpu/`, and regular expressions
-on bytes in `regex/`. It's also an experiment: what writing a library's
+`cuda/`, `nn`'s networks on one in `nn_gpu/`, regular expressions on
+bytes in `regex/`, and a byte's place in a slice, found eight bytes at a
+time, in `memchr/`. It's also an experiment: what writing a library's
 interface in T is like. What got in the way is in
 [FRICTION.md](FRICTION.md).
 
@@ -367,7 +368,9 @@ cache.find_at(&re, b"fn a() fn b()", 5)        // Some(Match { start: 7, end: 12
 ```
 
 - `Regex`: `new`, `with_options` (`Options { ignore_case }`), `is_match`,
-  `find`, `find_at`. `Cache`: `new`, `is_match` and `find_at` of any regex,
+  `find`, `find_at`, and `candidate`, a place in a haystack that every
+  match ends at or after, found by literals alone: a grep searches only the
+  line it's in. `Cache`: `new`, `is_match` and `find_at` of any regex,
   keeping what a search needs from one to the next.
 - `Match`: `start` and `end`, `end` at least `start`, and no more than the
   haystack's length, which `find` says in its type, so `hay.slice(m.start..
@@ -383,6 +386,37 @@ Pike VM runs, so a search takes time linear in the haystack whatever the
 pattern. Every index into the program and the haystack is proved, and
 nothing in it panics.
 
+The VM takes 20 ns or so a byte, so a search first looks for the literals
+every match holds, with `memchr`: a tenth of a nanosecond a byte. A
+pattern's chars one after another are one, `PM_RESUME` or the `_RESUME` of
+`[A-Z]+_RESUME`, `(?i)` and classes of one byte too, as a set of bytes at
+each place, and so is each alternative's first run in an alternation. Where
+every match starts with one, the VM is run only from each found; where the
+pattern is nothing else, the first found is the match, and the VM isn't run
+at all. Otherwise a search skips to a byte a match can start with. A grep of
+T's, t-grep, takes about ripgrep's time on one thread for a pattern with a
+literal: its README has the numbers.
+
 `regex/tests/differential/differential.py` compares where it matches with
 Rust's `regex`, on random patterns and haystacks, and with Python's `re`,
 which differs in a few places it says; it needs `t` and `cargo`.
+
+## A byte's place
+
+```toml
+memchr = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "memchr" }
+```
+
+```text
+memchr::find(b"ab\ncd\n", 0, b'\n')      // Some(2), from 0 on
+memchr::find2(b"Hello", 0, b'l', b'o')   // Some(2): either
+memchr::rfind(b"ab\ncd\n", 5, b'\n')     // Some(2): the last before 5
+memchr::count(b"ab\ncd\n", b'\n')        // 2
+```
+
+`find`, `find2`, `find3`, `rfind` and `count`, which read a slice eight
+bytes at a time as a `u64` and tell a byte that's the one with a few of its
+operations, as glibc's `memchr` does where it has no vector instructions:
+0.06 ns a byte for a byte not there, against 0.47 for a loop over each and
+0.016 for glibc's own. It's core only, every index is proved, and nothing
+in it panics.
