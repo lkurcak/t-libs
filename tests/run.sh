@@ -10,6 +10,13 @@ for lib in */lib.t; do
     echo "== $pkg"
     t check --deny-warnings "$lib"
     find "$pkg" -name '*.t' -exec t fmt --check {} +
+    # A program of a package's tests, as `regex`'s differential driver,
+    # checks too, so it's still there to run.
+    for prog in "$pkg"/tests/*/main.t; do
+        if [ -f "$prog" ]; then
+            t check --deny-warnings "$prog"
+        fi
+    done
     if [ -f "$pkg/tests/lib.t" ]; then
         # A package that links a C library, as `cuda` links NVIDIA's
         # driver, or depends on one here that does, as `nn_gpu` does, is

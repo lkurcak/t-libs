@@ -10,7 +10,11 @@ networks in `nn/` (which depends on `matrix` and `rand` by path; t-mnist,
 `~/repos/tooling/t-mnist`, trains them on MNIST, and t-maze's agent learns
 by A2C on them, with `nn::optim::Adam` and `loss::policy_gradient`). An NVIDIA GPU, through CUDA's driver API, is in `cuda/` (`links = ["cuda"]`), which launches kernels written in T (`#[kernel]`) or PTX by hand,
 and `nn`'s layers on it are in `nn_gpu/` (kernels of T's giving `nn`'s bits, which its tests
-compare to the bit; t-mnist's `gpu/` trains on it). Their tests need `libcuda` and a GPU (an RTX
+compare to the bit; t-mnist's `gpu/` trains on it). Regular expressions on bytes are in `regex/`, for
+t-lang's grep (its `backlog/grep.md`): a change to it runs
+`regex/tests/differential/differential.py` before it merges, which builds Rust's
+`regex` (`cargo build --release --manifest-path regex/tests/differential/oracle/Cargo.toml`)
+and must find nothing that differs from it. Their tests need `libcuda` and a GPU (an RTX
 5070 here), so `tests/run.sh` runs a package's tests only where the C libraries its `links`, or
 its path dependencies', name are, and CI, which has none, only checks them. A change to how `nn`
 adds anything changes `nn_gpu`'s kernels in the same change, and t-mnist's `ALGORITHM.md`, Rust

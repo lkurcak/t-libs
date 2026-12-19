@@ -1,0 +1,267 @@
+//! Uses the regexes as a dependent would: only what they export. `t test
+//! tests/lib.t` runs each test.
+
+use alloc::list::List;
+use alloc::string::String;
+use core::fmt::Write;
+use regex::{Cache, Kind, Match, Options, Regex};
+
+/// Where `pattern` first matches `hay`, as `(start, end)`, or `None`.
+fn find(pattern: &str, hay: &str) -> Option<(usize, usize)> {
+    let re = Regex::new(pattern).unwrap();
+    match re.find(hay.as_bytes()) {
+        Some(m) => Some((m.start, m.end)),
+        None => None,
+    }
+}
+
+/// What's wrong with `pattern`, and where.
+fn error(pattern: &str) -> (Kind, usize) {
+    match Regex::new(pattern) {
+        Ok(_) => panic("it compiled"),
+        Err(e) => (e.kind(), e.at()),
+    }
+}
+
+/// Chars, one after another, and none.
+#[test]
+fn literals() {
+    assert_eq(&find("abc", "xxabcxx"), &Some((2, 5)));
+    assert_eq(&find("abc", "ab"), &None);
+    assert_eq(&find("", "abc"), &Some((0, 0)));
+    assert_eq(&find("", ""), &Some((0, 0)));
+    assert_eq(&find("a", ""), &None);
+    // The leftmost, though another is longer.
+    assert_eq(&find("ab|abcd", "xabcd"), &Some((1, 3)));
+}
+
+/// `.`, `*`, `+`, `?`: as many as can be, or as few.
+#[test]
+fn repeats() {
+    assert_eq(&find("a*", "aaab"), &Some((0, 3)));
+    assert_eq(&find("a*", "baaa"), &Some((0, 0)));
+    assert_eq(&find("a+", "baaa"), &Some((1, 4)));
+    assert_eq(&find("ba?", "baa"), &Some((0, 2)));
+    assert_eq(&find("a*?", "aaa"), &Some((0, 0)));
+    assert_eq(&find("a+?", "aaa"), &Some((0, 1)));
+    assert_eq(&find("a??b", "ab"), &Some((0, 2)));
+    assert_eq(&find("<.*>", "<a> <b>"), &Some((0, 7)));
+    assert_eq(&find("<.*?>", "<a> <b>"), &Some((0, 3)));
+    // A loop whose body can be empty still ends.
+    assert_eq(&find("(a*)*", "aab"), &Some((0, 2)));
+    assert_eq(&find("(a*)+b", "aab"), &Some((0, 3)));
+    assert_eq(&find("(|a)*", "aa"), &Some((0, 0)));
+    assert_eq(&find("(a|)*", "aa"), &Some((0, 2)));
+}
+
+/// Counts: `{m}`, `{m,}`, `{m,n}`, and as few as can be.
+#[test]
+fn counts() {
+    assert_eq(&find("a{3}", "aaaa"), &Some((0, 3)));
+    assert_eq(&find("a{2,}", "aaaa"), &Some((0, 4)));
+    assert_eq(&find("a{2,3}", "aaaa"), &Some((0, 3)));
+    assert_eq(&find("a{2,3}?", "aaaa"), &Some((0, 2)));
+    assert_eq(&find("a{0}b", "ab"), &Some((1, 2)));
+    assert_eq(&find("a{3}", "aa"), &None);
+    assert_eq(&find("(ab){2}", "abababab"), &Some((0, 4)));
+    assert_eq(&find("x{1000}", "x"), &None);
+}
+
+/// Alternatives, groups and the order they're preferred in.
+#[test]
+fn alternatives() {
+    assert_eq(&find("cat|dog", "hotdog"), &Some((3, 6)));
+    assert_eq(&find("a(b|c)d", "acd"), &Some((0, 3)));
+    assert_eq(&find("(?:ab)+", "ababa"), &Some((0, 4)));
+    assert_eq(&find("a|ab", "ab"), &Some((0, 1)));
+    assert_eq(&find("ab|a", "ab"), &Some((0, 2)));
+    assert_eq(&find("(a|ab)(c|bcd)", "abcd"), &Some((0, 4)));
+    assert_eq(&find("a|", "b"), &Some((0, 0)));
+    assert_eq(&find("|a", "a"), &Some((0, 0)));
+}
+
+/// Classes, ranges, negation and POSIX's.
+#[test]
+fn classes() {
+    assert_eq(&find("[abc]+", "xxbcaz"), &Some((2, 5)));
+    assert_eq(&find("[a-c]+", "xxbcaz"), &Some((2, 5)));
+    assert_eq(&find("[^a-c]+", "abxyzc"), &Some((2, 5)));
+    assert_eq(&find("[]a]+", "x]a]"), &Some((1, 4)));
+    assert_eq(&find("[^]]+", "]ab]"), &Some((1, 3)));
+    assert_eq(&find("[a-]+", "x-a-"), &Some((1, 4)));
+    assert_eq(&find("[-a]+", "x-a-"), &Some((1, 4)));
+    assert_eq(&find("[\\]\\[]+", "x[]"), &Some((1, 3)));
+    assert_eq(&find("[\\d.]+", "v1.25;"), &Some((1, 5)));
+    assert_eq(&find("[[:alpha:]]+", "12ab3"), &Some((2, 4)));
+    assert_eq(&find("[[:^alpha:]]+", "ab12c"), &Some((2, 4)));
+    assert_eq(&find("[[:digit:][:upper:]]+", "abA1Bc"), &Some((2, 5)));
+    assert_eq(&find("[[:punct:]]", "ab,c"), &Some((2, 3)));
+    assert_eq(&find("[[:xdigit:]]+", "xyzBEEFg"), &Some((3, 7)));
+}
+
+/// `\d`, `\s`, `\w` and the classes they're not.
+#[test]
+fn escapes() {
+    assert_eq(&find("\\d+", "ab123c"), &Some((2, 5)));
+    assert_eq(&find("\\D+", "12ab3"), &Some((2, 4)));
+    assert_eq(&find("\\s+", "a \t\nb"), &Some((1, 4)));
+    assert_eq(&find("\\S+", "  ab "), &Some((2, 4)));
+    assert_eq(&find("\\w+", "  a_1 "), &Some((2, 5)));
+    assert_eq(&find("\\W+", "ab, c"), &Some((2, 4)));
+    assert_eq(&find("a\\.b", "axb a.b"), &Some((4, 7)));
+    assert_eq(&find("\\(\\)", "f()"), &Some((1, 3)));
+    assert_eq(&find("\\x41\\u0042\\x{43}", "ABC"), &Some((0, 3)));
+    assert_eq(&find("\\t", "a\tb"), &Some((1, 2)));
+    assert_eq(&find("a\\-b\\/c", "a-b/c"), &Some((0, 5)));
+}
+
+/// `^`, `$`, `\b` and `\B`.
+#[test]
+fn places() {
+    assert_eq(&find("^a", "aa"), &Some((0, 1)));
+    assert_eq(&find("^a", "ba"), &None);
+    assert_eq(&find("a$", "aa"), &Some((1, 2)));
+    assert_eq(&find("a$", "ab"), &None);
+    assert_eq(&find("^$", ""), &Some((0, 0)));
+    assert_eq(&find("^$", "a"), &None);
+    assert_eq(&find("\\bfoo\\b", "foobar foo"), &Some((7, 10)));
+    assert_eq(&find("\\Boo\\B", "foo fooo"), &Some((5, 7)));
+    assert_eq(&find("\\b", ""), &None);
+    assert_eq(&find("\\B", ""), &Some((0, 0)));
+    assert_eq(&find("x*\\b", "ab"), &Some((0, 0)));
+}
+
+/// `(?i)` and `Options`: ASCII's letters in either case.
+#[test]
+fn ignore_case() {
+    assert_eq(&find("(?i)hello", "Say HeLLo"), &Some((4, 9)));
+    assert_eq(&find("(?i)[a-c]+", "xAbCd"), &Some((1, 4)));
+    assert_eq(&find("(?i)[^a]+", "aAbB"), &Some((2, 4)));
+    assert_eq(&find("a(?i)b", "aB"), &Some((0, 2)));
+    assert_eq(&find("a(?i)b", "AB"), &None);
+    assert_eq(&find("(?i:a)b", "Ab"), &Some((0, 2)));
+    assert_eq(&find("(?i:a)b", "AB"), &None);
+    assert_eq(&find("(?i)a(?-i)b", "Ab"), &Some((0, 2)));
+    assert_eq(&find("(?i)a(?-i)b", "AB"), &None);
+    // Letters other than ASCII's have one case.
+    assert_eq(&find("(?i)é", "É"), &None);
+    let re = Regex::with_options("rust", Options { ignore_case: true }).unwrap();
+    assert(re.is_match(b"RUST"));
+}
+
+/// A char of the pattern, `.` and a class match a char's UTF-8, of
+/// every length, and no byte that isn't in one.
+#[test]
+fn utf8() {
+    assert_eq(&find("é", "café"), &Some((3, 5)));
+    assert_eq(&find(".", "€"), &Some((0, 3)));
+    assert_eq(&find("^.$", "😀"), &Some((0, 4)));
+    assert_eq(&find("^.$", "ab"), &None);
+    assert_eq(&find("[à-ÿ]+", "voilà ça"), &Some((4, 6)));
+    assert_eq(&find("[^a]", "aé"), &Some((1, 3)));
+    assert_eq(&find("[\\x{1F600}-\\x{1F64F}]", "hi 😀"), &Some((3, 7)));
+    assert_eq(&find("\\W", "aé"), &Some((1, 3)));
+    let re = Regex::new("a.b").unwrap();
+    // A byte that starts no char, one that's cut short, and one of a
+    // surrogate's UTF-8, which isn't a char.
+    assert(re.find(b"a\xFFb").is_none());
+    assert(re.find(b"a\xC3b").is_none());
+    assert(re.find(b"a\xED\xA0\x80b").is_none());
+    assert(re.is_match(b"a\xC3\xA9b"));
+    // A class of every char takes none of those either.
+    let any = Regex::new("^[\\x00-\\x{10FFFF}]+$").unwrap();
+    assert(any.is_match("aé€😀".as_bytes()));
+    assert(!any.is_match(b"\xF4\x90\x80\x80"));
+    assert(!any.is_match(b"\xC0\x80"));
+    // A literal still finds its bytes among those that aren't UTF-8.
+    let lit = Regex::new("b").unwrap();
+    assert_eq(&lit.find(b"\xFF\xFEb").unwrap().start, &2);
+}
+
+/// `find_at` starts later, but sees what's before for `\b`; a cache
+/// gives what a new one does, regex after regex.
+#[test]
+fn find_at_and_caches() {
+    let re = Regex::new("\\bab").unwrap();
+    let hay = b"ab xab ab";
+    assert_eq(&re.find_at(hay, 1), &Some(Match { start: 7, end: 9 }));
+    assert_eq(&re.find_at(hay, 9), &None);
+    let re2 = Regex::new("x(a|b)*").unwrap();
+    let mut cache = Cache::new();
+    assert_eq(&cache.find_at(&re, hay, 0), &Some(Match { start: 0, end: 2 }));
+    assert_eq(&cache.find_at(&re2, hay, 0), &Some(Match { start: 3, end: 6 }));
+    assert_eq(&cache.find_at(&re, hay, 3), &Some(Match { start: 7, end: 9 }));
+    assert(cache.is_match(&re2, b"zzx"));
+    assert(!cache.is_match(&re2, b"zzz"));
+}
+
+/// What the README and the package's docs say.
+#[test]
+fn readme() {
+    let re = Regex::new("fn [a-z_]+\\(").unwrap();
+    assert_eq(&re.find(b"pub fn main() {}"), &Some(Match { start: 4, end: 12 }));
+    assert(!re.is_match(b"let x = 1;"));
+    let mut cache = Cache::new();
+    assert_eq(&cache.find_at(&re, b"fn a() fn b()", 5), &Some(Match { start: 7, end: 12 }));
+}
+
+/// Every match, one after another, as a grep colors them.
+#[test]
+fn every_match() {
+    let re = Regex::new("[0-9]+").unwrap();
+    let hay = b"a1 b22 c333";
+    let mut at: usize = 0;
+    let mut found: List<usize> = List::new();
+    while let Some(m) = re.find_at(hay, at) invariant at <= hay.len() {
+        found.push(m.start);
+        found.push(m.end);
+        at = m.end;
+    }
+    assert_eq(found.as_slice(), [1, 2, 4, 6, 8, 11].as_slice());
+}
+
+/// Patterns that are wrong, and where.
+#[test]
+fn errors() {
+    assert_eq(&error("(ab"), &(Kind::UnclosedGroup, 0));
+    assert_eq(&error("a(b(c)"), &(Kind::UnclosedGroup, 1));
+    assert_eq(&error("ab)"), &(Kind::UnopenedGroup, 2));
+    assert_eq(&error("[ab"), &(Kind::UnclosedClass, 0));
+    assert_eq(&error("[a-"), &(Kind::UnclosedClass, 0));
+    assert_eq(&error("[z-a]"), &(Kind::BadRange, 1));
+    assert_eq(&error("[a-\\d]"), &(Kind::BadRange, 3));
+    assert_eq(&error("[[:alpah:]]"), &(Kind::BadClass, 1));
+    assert_eq(&error("[a[b]]"), &(Kind::BadClass, 2));
+    assert_eq(&error("*a"), &(Kind::NothingToRepeat, 0));
+    assert_eq(&error("a|*"), &(Kind::NothingToRepeat, 2));
+    assert_eq(&error("a**"), &(Kind::NothingToRepeat, 2));
+    assert_eq(&error("a{2}{3}"), &(Kind::NothingToRepeat, 4));
+    assert_eq(&error("a{"), &(Kind::BadCount, 1));
+    assert_eq(&error("a{x}"), &(Kind::BadCount, 1));
+    assert_eq(&error("a{3,2}"), &(Kind::BadCount, 1));
+    assert_eq(&error("a{1001}"), &(Kind::CountTooBig, 1));
+    assert_eq(&error("a\\"), &(Kind::BadEscape, 1));
+    assert_eq(&error("\\q"), &(Kind::BadEscape, 0));
+    assert_eq(&error("\\x{110000}"), &(Kind::BadEscape, 0));
+    assert_eq(&error("\\x{D800}"), &(Kind::BadEscape, 0));
+    assert_eq(&error("[\\b]"), &(Kind::BadEscape, 1));
+    assert_eq(&error("(?x)a"), &(Kind::BadFlag, 2));
+    assert_eq(&error("(a{1000}){1000}"), &(Kind::TooBig, 0));
+    assert_eq(&error("é)"), &(Kind::UnopenedGroup, 2));
+    let mut deep = String::new();
+    let mut i: u32 = 0;
+    while i < 300 {
+        deep.push('(');
+        i = i + 1;
+    }
+    assert_eq(&error(deep.as_str()), &(Kind::TooDeep, 250));
+}
+
+/// An error says what's wrong, and where.
+#[test]
+fn error_messages() {
+    let Err(e) = Regex::new("a{3,2}") else { panic("it compiled") };
+    let mut s = String::new();
+    let _ = s.put(&e);
+    assert_eq(s.as_str(), "a count that isn't `{m}`, `{m,}` or `{m,n}` with `m` <= `n` at byte 1");
+}

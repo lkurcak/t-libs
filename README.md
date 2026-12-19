@@ -6,7 +6,8 @@ There's a hash map in `hashmap/`, a grid in `grid/`, a directed graph in
 `graph/`, random numbers in `rand/`, a
 terminal's keys and other screen in `term/`, matrices of floats in
 `matrix/`, neural networks in `nn/`, an NVIDIA GPU, through CUDA, in
-`cuda/`, and `nn`'s networks on one in `nn_gpu/`. It's also an experiment: what writing a library's
+`cuda/`, `nn`'s networks on one in `nn_gpu/`, and regular expressions
+on bytes in `regex/`. It's also an experiment: what writing a library's
 interface in T is like. What got in the way is in
 [FRICTION.md](FRICTION.md).
 
@@ -348,3 +349,40 @@ Its tests, like `cuda`'s, need a GPU: `nn_gpu/tests/lib.t` trains small
 models of every layer both ways and compares each output, loss, gradient
 and weight, to the bit, on random values and on values chosen to tie (a
 pool's greatest, the first) and to sum to `-0.0`.
+
+## Regular expressions
+
+```toml
+regex = { git = "https://github.com/lkurcak/t-libs", rev = "<full commit hash>", subdirectory = "regex" }
+```
+
+```text
+use regex::{Cache, Regex};
+
+let re = Regex::new("fn [a-z_]+\\(").unwrap();    // with alloc
+re.find(b"pub fn main() {}")                   // Some(Match { start: 4, end: 12 })
+re.is_match(b"let x = 1;")                     // false
+let mut cache = Cache::new();                  // for many searches
+cache.find_at(&re, b"fn a() fn b()", 5)        // Some(Match { start: 7, end: 12 })
+```
+
+- `Regex`: `new`, `with_options` (`Options { ignore_case }`), `is_match`,
+  `find`, `find_at`. `Cache`: `new`, `is_match` and `find_at` of any regex,
+  keeping what a search needs from one to the next.
+- `Match`: `start` and `end`, `end` at least `start`, and no more than the
+  haystack's length, which `find` says in its type, so `hay.slice(m.start..
+  m.end)` needs no check.
+- `Error`: where in the pattern (`at`, in bytes) and what (`kind`, a
+  `Kind`); `Display` says both.
+
+The syntax is Rust's `regex`'s, less captures, Unicode's classes and
+cases, and `(?m)`, `(?s)` and `(?x)`; `regex/lib.t` says what's in it. A
+haystack is bytes, which needn't be UTF-8: a char, `.` and a class match a
+char's UTF-8, and nothing else. A pattern is compiled to an NFA, which a
+Pike VM runs, so a search takes time linear in the haystack whatever the
+pattern. Every index into the program and the haystack is proved, and
+nothing in it panics.
+
+`regex/tests/differential/differential.py` compares where it matches with
+Rust's `regex`, on random patterns and haystacks, and with Python's `re`,
+which differs in a few places it says; it needs `t` and `cargo`.
