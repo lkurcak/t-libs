@@ -16,7 +16,8 @@ Written against `t` 0.40.0; updated for 0.41.0, 0.42.0 and 0.43.0; the
 grid's entries against 0.67.0, updated to 0.70.0; the heap's and the
 graph's against 0.74.0, updated to 0.75.0; `rand`'s and `term`'s against
 0.77.0; `matrix`'s and `nn`'s against 0.116.0, for MNIST (t-mnist); `cuda`'s against
-0.121.0; `nn_gpu`'s against 0.123.0; `regex`'s against 0.144.0.
+0.121.0; `nn_gpu`'s against 0.123.0; `regex`'s, its lazy DFA's too, against
+0.144.0.
 
 ## Looking up `String` keys by `&str` — unsure
 
@@ -938,9 +939,9 @@ one thread, takes 0.032 s for `-c Checker` over t-lang's 14 MB where it took
 0.37, and ripgrep 0.036. A needle is a set of bytes at each place, so `(?i)`
 and an alternation of literals are needles too, and each is looked for at
 its rarest place, by a table of how often each byte is in text. A pattern
-with no literal, as `[A-Za-z0-9_]{5}\s+…`, still steps the VM through each
-byte where a match can start: a lazy DFA is next for that (t-lang's
-`backlog/regex-speed.md`).
+with no literal, as `[A-Za-z0-9_]{5}\s+…`, still stepped the VM through each
+byte where a match can start, which a lazy DFA now does in its place (`A
+table whose next states are rows of it`, below).
 
 ### Eight bytes at a time — works
 
@@ -956,3 +957,71 @@ core has no `trailing_zeros`, `leading_zeros` or `count_ones`, so `memchr`
 finds which of eight bytes is the first it's after by multiplying the mask's
 lowest bit by `0x0001020304050607` (`first`), where a machine's `tzcnt` is
 one instruction.
+
+## A lazy DFA — against 0.144.0
+
+`regex`'s `dfa.t`, after Rust's `regex-automata`'s `hybrid`: the NFA's
+threads at a place made a state the first time a search reaches them, a
+row of next states for each, found as they're taken. It took t-grep's
+`[A-Za-z0-9_]{5}\s+[A-Za-z0-9_]{5}\s+[A-Za-z0-9_]{5}` over Linux's 1.6 GB
+from 87 s to 3.5 on one thread, where ripgrep takes 3.4.
+
+### A table whose next states are rows of it — works
+
+```rust,ignore
+stride: { n: usize | n >= 1 && n <= 257 },
+class: [{ c: usize | c < stride }; 256],
+trans: List<{ v: usize | v >= UNKNOWN
+    || (v < TAG && v + stride <= trans.len())
+    || (v >= TAG && v - TAG + stride <= trans.len()) }>,
+```
+
+A list refined by its own length, and an array by a field beside it,
+were taken as written, and they prove the search's every step:
+`self.trans[sid + self.class[hay[pos] as usize]]`, with `sid + stride <=
+trans.len()` the loop's invariant, compiles to a loop of ten instructions
+with no check, 1.2 ns a byte, about how long its two loads take, one
+waiting on the other. What makes a state, a few hundred lines that push
+rows, clear the table and give up, is proved each place it writes too;
+where the proof would need what a `Map` holds, or whether the table was
+cleared while the next state was made, it's a check at run time.
+
+### No identity — gap
+
+A `Cache` keeps the DFAs of the last regex it searched for, and has to
+know whether the next is that one. T has no `Rc`, no address to compare
+and no `ptr_eq`, and a count of regexes made, in a `global`, would make
+`Regex::new` say it touches one. So a regex carries a 64-bit fingerprint
+of its pattern and options (FNV-1a, finished as splitmix64 is), and the
+DFA is rebuilt when it, or the program's length, differs. Two patterns
+with one fingerprint, made to, would share a DFA.
+
+### A list's refinement, once it's empty — gap, again
+
+The DFA's lists of instructions, `List<{ p: usize | p < seen.len() }>`,
+couldn't be filled after `seen` was made as long as the program: the
+struct is made whole, each list empty, `seen` with it. Clearing the
+table assigns new lists, as `clear()` on each wouldn't let a later
+assignment to what they name be proved.
+
+### A refinement has no name — gap
+
+`trans`'s refinement is written out in the field, and again in what
+`next` gives: a type alias can't take an expression, `Next<trans.len()>`,
+and one that names a field can't be written outside the struct.
+
+### Every local zeroed where its function starts — gap
+
+T's C sets each local of a function to zero where the function starts,
+so that nothing reads what was never written. `dfa::is_match` had a
+`Dfa`, 4 KB with its two arrays of a byte's class, made only when the
+regex changes, `cache.fwd = Dfa::new(..)`; clang zeroed it on every call
+all the same, a `memset` of 4 KB for each line t-grep searched. Line by
+line over Linux's tree that was 4.6 s where 3.5 is the search, and `-c
+-v e` over t-lang's, where a literal answers and no DFA is made, 0.055
+where it was 0.048 without the DFA, and is 0.047 now. Made in a method of its own, `Dfa::renew`, whose
+locals are set where it's called, it costs nothing. It had also made
+rows of a column for each class of bytes, eight for the pattern above,
+look slower than 257 columns, whose `Dfa` was smaller: over one 157 MB
+file both search at 1.2 ns a byte, and the classes keep 25 times the
+states in a cache's 4 MB.

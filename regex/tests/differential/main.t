@@ -1,8 +1,9 @@
 //! Reads cases, a line each, `PATTERN HAYSTACK FLAGS AT`, the first two in
 //! hexadecimal, and writes where each pattern first matches from `AT` on,
 //! `START END`, or `none`, or `error`: what `differential.py` compares with
-//! Rust's regex and Python's `re`. `is_match` must say what `find` does,
-//! and no part of the haystack that ends before `candidate` may match.
+//! Rust's regex and Python's `re`. A `Cache`'s DFAs find each, and the VM
+//! must find the same; `is_match` must say what `find` does, and no part
+//! of the haystack that ends before `candidate` may match.
 
 use alloc::list::List;
 use alloc::string::String;
@@ -34,6 +35,10 @@ fn main(os: std::Os) -> Result<(), std::io::Error> {
                     continue;
                 }
                 let found = cache.find_at(&re, hay, at);
+                if re.find_at(hay, at) != found {
+                    out.line("the VM disagrees")?;
+                    continue;
+                }
                 if at == 0 && cache.is_match(&re, hay) != found.is_some() {
                     out.line("is_match disagrees")?;
                     continue;
