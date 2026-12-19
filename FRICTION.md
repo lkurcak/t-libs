@@ -883,7 +883,7 @@ goes in first, with no transitions, and each is added to it in place
 (`add_trans`), as the graph's `add_edge` adds an edge: the struct's
 refinement is the one proved again at each `push`.
 
-### A list's refinement, once it's empty — gap
+### A list's refinement, once it's empty — fixed in 0.145.0
 
 ```rust,ignore
 struct T { at: usize, items: List<{ s: usize | s <= at }> }
@@ -900,6 +900,11 @@ had, as a search goes forward, and each search makes its lists of threads
 anew, growing their buffers again, where a `Cache` would have kept them:
 it keeps only the flags of which instructions are in them, as long as the
 program.
+
+Fixed in t 0.145.0 (step 137): a list or a deque known to be empty has
+every refinement of its values, as it holds none. `Threads::clear` takes
+any `at`, and the `Cache` keeps the four lists of threads, of
+`Thread<usize, usize>`, emptied, and takes them to be a search's.
 
 ### A measure of another module is a name — by design (step 21)
 
