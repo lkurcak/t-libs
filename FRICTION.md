@@ -964,7 +964,7 @@ one instruction.
 threads at a place made a state the first time a search reaches them, a
 row of next states for each, found as they're taken. It took t-grep's
 `[A-Za-z0-9_]{5}\s+[A-Za-z0-9_]{5}\s+[A-Za-z0-9_]{5}` over Linux's 1.6 GB
-from 87 s to 3.6 on one thread, where ripgrep takes 3.4.
+from 87 s to 3.5 on one thread, where ripgrep takes 3.4.
 
 ### A table whose next states are rows of it — works
 
@@ -1017,9 +1017,9 @@ so that nothing reads what was never written. `dfa::is_match` had a
 `Dfa`, 4 KB with its two arrays of a byte's class, made only when the
 regex changes, `cache.fwd = Dfa::new(..)`; clang zeroed it on every call
 all the same, a `memset` of 4 KB for each line t-grep searched. Line by
-line over Linux's tree that was 4.6 s where 3.6 is the search, and `-c
+line over Linux's tree that was 4.6 s where 3.5 is the search, and `-c
 -v e` over t-lang's, where a literal answers and no DFA is made, 0.055
-where it was 0.048. Made in a method of its own, `Dfa::renew`, whose
+where it was 0.048 without the DFA, and is 0.047 now. Made in a method of its own, `Dfa::renew`, whose
 locals are set where it's called, it costs nothing. It had also made
 rows of a column for each class of bytes, eight for the pattern above,
 look slower than 257 columns, whose `Dfa` was smaller: over one 157 MB
