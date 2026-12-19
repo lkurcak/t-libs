@@ -3,7 +3,7 @@
 //! instructions.
 
 use alloc::list::List;
-use crate::class::Class;
+use crate::class::{Class, Seq};
 use crate::error::Kind;
 use crate::parse::{Look, Node, Repeat};
 
@@ -36,19 +36,31 @@ const LIMIT: usize = 1000000;
 #[derive(Discard, Send, Sync)]
 pub struct Prog { pub insts: List<Inst<{ t: usize | t < insts.len() }>> }
 
-/// A program and where it starts.
+/// A program, where it starts, and where it starts unanchored: a loop of
+/// any byte, the least preferred, before the start, as `(?s-u:.)*?` is.
 #[derive(Discard, Send, Sync)]
-pub struct Nfa { pub prog: Prog, pub start: { s: usize | s < prog.insts.len() } }
+pub struct Nfa {
+    pub prog: Prog,
+    pub start: { s: usize | s < prog.insts.len() },
+    pub unanchored: { u: usize | u < prog.insts.len() },
+}
 
-/// Compiles `node`.
-pub fn compile(node: &Node) -> Result<Nfa, Kind> with alloc {
+/// Compiles `node`, to match it forward, or, if `rev`, back from where a
+/// match ends to where it starts: the reverse of each concatenation and
+/// of each char's UTF-8, and `^` and `$` swapped.
+pub fn compile(node: &Node, rev: bool) -> Result<Nfa, Kind> with alloc {
     let mut prog = Prog { insts: List::new() };
     let m = prog.push(Inst::Match);
-    let start = prog.node(node, m)?;
+    let start = prog.node(node, m, rev)?;
+    // The loop: a `Split` that prefers the start to a byte, which goes
+    // back to it.
+    let u = prog.push(Inst::Split(start, start));
+    let any = prog.push(Inst::Range(0, 255, u));
+    prog.insts.set(u, Inst::Split(start, any));
     if prog.insts.len() > LIMIT {
         return Err(Kind::TooBig);
     }
-    Ok(Nfa { prog, start })
+    Ok(Nfa { prog, start, unanchored: u })
 }
 
 impl Prog {
@@ -75,6 +87,7 @@ impl Prog {
         &mut self,
         node: &Node,
         k: { k: usize | k < self.len() },
+        rev: bool,
     ) -> Result<{ e: usize | e < self.len() }, Kind>
     with alloc
     ensures
@@ -85,14 +98,23 @@ impl Prog {
         }
         match node {
             Node::Empty => Ok(k),
-            Node::Class(c) => Ok(self.class(c, k)),
-            Node::Look(l) => Ok(self.push(Inst::Look(*l, k))),
+            Node::Class(c) => Ok(self.class(c, k, rev)),
+            Node::Look(l) => {
+                let l = match *l {
+                    Look::Start if rev => Look::End,
+                    Look::End if rev => Look::Start,
+                    other => other,
+                };
+                Ok(self.push(Inst::Look(l, k)))
+            },
             Node::Concat(items) => {
+                // The last first, or, reversed, the first.
                 let mut next = k;
                 let mut i = items.len();
                 while i > 0 invariant next < self.len() && i <= items.len() {
                     i = i - 1;
-                    next = self.node(&items[i], next)?;
+                    let j = if rev { items.len() - 1 - i } else { i };
+                    next = self.node(&items[j], next, rev)?;
                 }
                 Ok(next)
             },
@@ -104,15 +126,15 @@ impl Prog {
                     return Ok(k);
                 }
                 i = i - 1;
-                let mut rest = self.node(&items[i], k)?;
+                let mut rest = self.node(&items[i], k, rev)?;
                 while i > 0 invariant rest < self.len() && k < self.len() && i <= items.len() {
                     i = i - 1;
-                    let e = self.node(&items[i], k)?;
+                    let e = self.node(&items[i], k, rev)?;
                     rest = self.push(Inst::Split(e, rest));
                 }
                 Ok(rest)
             },
-            Node::Repeat(r) => self.repeat(r, k),
+            Node::Repeat(r) => self.repeat(r, k, rev),
         }
     }
 
@@ -122,6 +144,7 @@ impl Prog {
         &mut self,
         r: &Repeat,
         k: { k: usize | k < self.len() },
+        rev: bool,
     ) -> Result<{ e: usize | e < self.len() }, Kind>
     with alloc
     ensures
@@ -134,7 +157,7 @@ impl Prog {
                 // A `Split` to the node or on, which the node goes back
                 // to: put in first, to go on to, and made what it is after.
                 let s = self.push(Inst::Split(k, k));
-                let body = self.node(&*r.node, s)?;
+                let body = self.node(&*r.node, s, rev)?;
                 self.insts.set(s, if r.greedy {
                     Inst::Split(body, k)
                 } else {
@@ -165,7 +188,7 @@ impl Prog {
             Some(max) => {
                 let mut extra = if max > r.min { max - r.min } else { 0 };
                 while extra > 0 invariant next < self.len() && k < self.len() {
-                    let body = self.node(&*r.node, next)?;
+                    let body = self.node(&*r.node, next, rev)?;
                     next = self.push(if r.greedy {
                         Inst::Split(body, k)
                     } else {
@@ -176,7 +199,7 @@ impl Prog {
             },
         }
         while copies > 0 invariant next < self.len() {
-            next = self.node(&*r.node, next)?;
+            next = self.node(&*r.node, next, rev)?;
             copies = copies - 1;
         }
         Ok(next)
@@ -184,44 +207,57 @@ impl Prog {
 
     /// A char of `c`, then on to `k`: its UTF-8 sequences, each a chain of
     /// `Range`s, after a `Ranges` of their first bytes if there's more than
-    /// one.
+    /// one; or, if `rev`, each chain from its last byte to its first, after
+    /// a `Ranges` of their last bytes.
     fn class(
         &mut self,
         c: &Class,
         k: { k: usize | k < self.len() },
+        rev: bool,
     ) -> { e: usize | e < self.len() } with alloc ensures self.len() >= old(self.len()) {
         let seqs = c.sequences();
         if seqs.len() == 1 {
             let s = seqs[0];
-            let mut next = k;
-            let mut i = s.len();
-            while i > 0 invariant next < self.len() && i <= s.len() {
-                i = i - 1;
-                let (lo, hi) = s.range(i);
-                next = self.push(Inst::Range(lo, hi, next));
-            }
-            return next;
+            return self.chain(&s, s.len(), k, rev);
         }
         // The `Ranges` first, its transitions put in as their chains are
         // made: a list of them made here first would hold indices into
         // `self`, which a local's refinement can't name.
         let r = self.push(Inst::Ranges(List::new()));
         for s in seqs.iter() invariant r < self.len() && k < self.len() {
-            let mut next = k;
-            let mut i = s.len();
-            while i > 1 invariant next < self.len()
-                && i <= s.len()
-                && k < self.len()
-                && r < self.len()
-            {
-                i = i - 1;
-                let (lo, hi) = s.range(i);
-                next = self.push(Inst::Range(lo, hi, next));
+            // A sequence is a byte or more, which `class` doesn't know.
+            let n = s.len();
+            if n == 0 {
+                continue;
             }
-            let (lo, hi) = s.first();
+            // The chain of all but the byte the `Ranges` takes.
+            let next = self.chain(s, n - 1, k, rev);
+            let (lo, hi) = if rev { s.range(n - 1) } else { s.first() };
             self.add_trans(r, Trans { lo, hi, next });
         }
         r
+    }
+
+    /// A chain of `Range`s of `n` of the bytes of `s`, then on to `k`: from
+    /// its last `n`, the first to the last, or, if `rev`, from its first
+    /// `n`, the last to the first.
+    fn chain(
+        &mut self,
+        s: &Seq,
+        n: { n: usize | n <= s.len() },
+        k: { k: usize | k < self.len() },
+        rev: bool,
+    ) -> { e: usize | e < self.len() } with alloc ensures self.len() >= old(self.len()) {
+        // Built back to front, so the byte taken last is put in first.
+        let mut next = k;
+        let mut i: usize = 0;
+        while i < n invariant next < self.len() && i <= n {
+            let j = if rev { i } else { s.len() - 1 - i };
+            let (lo, hi) = s.range(j);
+            next = self.push(Inst::Range(lo, hi, next));
+            i = i + 1;
+        }
+        next
     }
 
     /// Adds `t` to the `Ranges` at `r`.

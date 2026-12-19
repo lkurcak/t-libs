@@ -370,8 +370,8 @@ cache.find_at(&re, b"fn a() fn b()", 5)        // Some(Match { start: 7, end: 12
 - `Regex`: `new`, `with_options` (`Options { ignore_case }`), `is_match`,
   `find`, `find_at`, and `candidate`, a place in a haystack that every
   match ends at or after, found by literals alone: a grep searches only the
-  line it's in. `Cache`: `new`, `is_match` and `find_at` of any regex,
-  keeping what a search needs from one to the next.
+  line it's in. `Cache`: `new`, `with_capacity`, `is_match` and `find_at`
+  of any regex, keeping a lazy DFA from one search to the next.
 - `Match`: `start` and `end`, `end` at least `start`, and no more than the
   haystack's length, which `find` says in its type, so `hay.slice(m.start..
   m.end)` needs no check.
@@ -382,20 +382,25 @@ The syntax is Rust's `regex`'s, less captures, Unicode's classes and
 cases, and `(?m)`, `(?s)` and `(?x)`; `regex/lib.t` says what's in it. A
 haystack is bytes, which needn't be UTF-8: a char, `.` and a class match a
 char's UTF-8, and nothing else. A pattern is compiled to an NFA, which a
-Pike VM runs, so a search takes time linear in the haystack whatever the
-pattern. Every index into the program and the haystack is proved, and
-nothing in it panics.
+`Cache` runs as a lazy DFA, as Rust's `regex-automata` does: a state is
+made of the NFA's threads the first time a search reaches them, and a byte
+then costs a look into a table, a nanosecond or so. The states take up to
+4 MB, or what `with_capacity` says; a search that makes too many for too
+few bytes has a Pike VM step every thread instead, as `Regex`'s own
+methods do, which keep nothing: 20 ns or so a byte, but linear in the
+haystack whatever the pattern. Every index into the program, the table and
+the haystack is proved, and nothing in it panics.
 
-The VM takes 20 ns or so a byte, so a search first looks for the literals
-every match holds, with `memchr`: a tenth of a nanosecond a byte. A
+Either way, a search first looks for the literals every match holds, with
+`memchr`: a tenth of a nanosecond a byte. A
 pattern's chars one after another are one, `PM_RESUME` or the `_RESUME` of
 `[A-Z]+_RESUME`, `(?i)` and classes of one byte too, as a set of bytes at
 each place, and so is each alternative's first run in an alternation. Where
-every match starts with one, the VM is run only from each found; where the
-pattern is nothing else, the first found is the match, and the VM isn't run
-at all. Otherwise a search skips to a byte a match can start with. A grep of
-T's, t-grep, takes about ripgrep's time on one thread for a pattern with a
-literal: its README has the numbers.
+every match starts with one, the search runs only from each found; where
+the pattern is nothing else, the first found is the match, and nothing else
+runs. Otherwise a search skips to a byte a match can start with. A grep of
+T's, t-grep, takes about ripgrep's time on one thread: its README has the
+numbers.
 
 `regex/tests/differential/differential.py` compares where it matches with
 Rust's `regex`, on random patterns and haystacks, and with Python's `re`,

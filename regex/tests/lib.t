@@ -4,12 +4,19 @@
 use alloc::list::List;
 use alloc::string::String;
 use core::fmt::Write;
+use core::num::{wrapping_add, wrapping_mul};
 use regex::{Cache, Kind, Match, Options, Regex};
 
-/// Where `pattern` first matches `hay`, as `(start, end)`, or `None`.
+/// Where `pattern` first matches `hay`, as `(start, end)`, or `None`: as
+/// the VM finds, and a cache's lazy DFA must too.
 fn find(pattern: &str, hay: &str) -> Option<(usize, usize)> {
     let re = Regex::new(pattern).unwrap();
-    match re.find(hay.as_bytes()) {
+    let found = re.find(hay.as_bytes());
+    let mut cache = Cache::new();
+    assert_eq(&cache.find_at(&re, hay.as_bytes(), 0), &found);
+    assert_eq(&cache.is_match(&re, hay.as_bytes()), &found.is_some());
+    assert_eq(&re.is_match(hay.as_bytes()), &found.is_some());
+    match found {
         Some(m) => Some((m.start, m.end)),
         None => None,
     }
@@ -193,6 +200,96 @@ fn find_at_and_caches() {
     assert_eq(&cache.find_at(&re, hay, 3), &Some(Match { start: 7, end: 9 }));
     assert(cache.is_match(&re2, b"zzx"));
     assert(!cache.is_match(&re2, b"zzz"));
+    // Two regexes whose programs are as long, one after the other.
+    let ab = Regex::new("a+b").unwrap();
+    let ba = Regex::new("b+a").unwrap();
+    let mut cache = Cache::new();
+    let mut i: u32 = 0;
+    while i < 2 {
+        assert_eq(&cache.find_at(&ab, b"bbaab", 0), &Some(Match { start: 2, end: 5 }));
+        assert_eq(&cache.find_at(&ba, b"bbaab", 0), &Some(Match { start: 0, end: 3 }));
+        assert(!cache.is_match(&ab, b"bbaa"));
+        assert(cache.is_match(&ba, b"bbaa"));
+        i = i + 1;
+    }
+}
+
+/// A cache too small for the states a search makes empties them and goes
+/// on, or gives up and has the VM search: either way it finds what the VM
+/// does, from every place, in a new cache and in one kept.
+#[test]
+fn small_caches() {
+    let patterns = [
+        "[ab]*a[ab]{3}",
+        "a[ab]{4}b",
+        "\\ba[ab]{2}\\b",
+        "(?:a|ab)(?:c|bcd)?[ab]{2}$",
+        "[ab]{3}\\B",
+    ];
+    let sizes = [0, 512, 2048, 8192];
+    let mut x: u64 = 7;
+    for p in patterns.iter() {
+        let re = Regex::new(*p).unwrap();
+        for size in sizes.iter() {
+            let mut kept = Cache::with_capacity(*size);
+            let mut round: u32 = 0;
+            while round < 4 {
+                let mut hay: List<u8> = List::new();
+                let mut i: u32 = 0;
+                while i < 300 {
+                    x = wrapping_add(wrapping_mul(x, 6364136223846793005), 1442695040888963407);
+                    let k = (x >> 61) as usize % 8;
+                    hay.push(if k < 3 {
+                        b'a'
+                    } else if k < 6 {
+                        b'b'
+                    } else if k == 6 {
+                        b' '
+                    } else {
+                        b'c'
+                    });
+                    i = i + 1;
+                }
+                let hay = hay.as_slice();
+                let mut at: usize = 0;
+                while at <= hay.len() {
+                    let found = re.find_at(hay, at);
+                    assert_eq(&Cache::with_capacity(*size).find_at(&re, hay, at), &found);
+                    assert_eq(&kept.find_at(&re, hay, at), &found);
+                    // Whether it matches is the forward search's alone.
+                    let rest = hay.slice(at..hay.len());
+                    let matches = re.is_match(rest);
+                    assert_eq(&Cache::with_capacity(*size).is_match(&re, rest), &matches);
+                    assert_eq(&kept.is_match(&re, rest), &matches);
+                    at = at + 1;
+                }
+                round = round + 1;
+            }
+        }
+    }
+    // A cache emptied in one search, then used for another from the start:
+    // of every size from one that's emptied at once to one that never is.
+    let re = Regex::new("[ab]*a[ab]{3}").unwrap();
+    let mut long: List<u8> = List::new();
+    let mut i: u32 = 0;
+    while i < 2000 {
+        x = wrapping_add(wrapping_mul(x, 6364136223846793005), 1442695040888963407);
+        long.push(if x >> 63 == 0 { b'a' } else { b'b' });
+        i = i + 1;
+    }
+    let long = long.as_slice();
+    let short = ["bbb", "abbb", "ab", "bab", "aaaa", "b"];
+    let mut size: usize = 256;
+    while size <= 16384 {
+        let mut kept = Cache::with_capacity(size);
+        assert_eq(&kept.find_at(&re, long, 0), &re.find(long));
+        for s in short.iter() {
+            let hay = s.as_bytes();
+            assert_eq(&kept.is_match(&re, hay), &re.is_match(hay));
+            assert_eq(&kept.find_at(&re, hay, 0), &re.find(hay));
+        }
+        size = size + 256;
+    }
 }
 
 /// What the README and the package's docs say.

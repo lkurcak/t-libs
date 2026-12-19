@@ -12,6 +12,8 @@
 use alloc::list::List;
 use core::mem::{replace, swap};
 use crate::{Match, Regex};
+use crate::dfa;
+use crate::dfa::Dfa;
 use crate::compile::{Inst, Prog};
 use crate::parse::Look;
 
@@ -35,28 +37,54 @@ struct Threads {
 struct Here { start: bool, end: bool, word_before: bool, word_after: bool }
 
 /// What a search needs besides the regex and the haystack, kept from one
-/// search to the next: `Regex::find_at` makes one for each.
+/// search to the next: the lazy DFAs of the last regex searched for, one
+/// to find where a match ends and one, of the pattern reversed, where it
+/// starts, and the VM's lists.
 #[derive(Discard, Send, Sync)]
-export struct Cache { a: List<bool>, b: List<bool> }
+export struct Cache {
+    a: List<bool>,
+    b: List<bool>,
+    pub fwd: Dfa,
+    pub rev: Dfa,
+    /// The words each DFA's states may take before they're cleared.
+    pub full: { f: usize | f <= dfa::MOST },
+}
 
 impl Cache {
-    /// A cache for any regex: it grows to what each needs.
-    export fn new() -> Cache { Cache { a: List::new(), b: List::new() } }
+    /// A cache for any regex. It keeps the states of the last one it
+    /// searched for, which it knows by a fingerprint of its pattern, 64
+    /// bits: searching for another, it starts again. Each of its two DFAs
+    /// takes up to 4 MB, and is cleared when it would take more.
+    export fn new() -> Cache { Cache::with_capacity(4194304) }
 
-    /// `re.is_match(hay)`, with what this cache keeps from the last search,
-    /// so it allocates less.
-    export fn is_match(&mut self, re: &Regex, hay: &[u8]) -> bool with alloc {
-        search(re, self, hay, 0, true).is_some()
+    /// A cache whose DFAs each take up to about `bytes`, up to 2 GB: fewer
+    /// states are kept, and a search that needs more than fit clears them
+    /// and goes on, or, if it clears them too often, has the VM search.
+    export fn with_capacity(bytes: usize) -> Cache {
+        let words = bytes / 8;
+        Cache {
+            a: List::new(),
+            b: List::new(),
+            fwd: Dfa::none(),
+            rev: Dfa::none(),
+            full: if words > dfa::MOST { dfa::MOST } else { words },
+        }
     }
 
-    /// `re.find_at(hay, at)`, with what this cache keeps from the last
-    /// search, so it allocates less.
+    /// `re.is_match(hay)`, by the lazy DFA this cache keeps, which is made
+    /// as the search goes, and the VM if it gives up.
+    export fn is_match(&mut self, re: &Regex, hay: &[u8]) -> bool with alloc {
+        dfa::is_match(re, self, hay)
+    }
+
+    /// `re.find_at(hay, at)`, by the lazy DFAs this cache keeps, which are
+    /// made as the search goes, and the VM if they give up.
     export fn find_at(
         &mut self,
         re: &Regex,
         hay: &[u8],
         at: { a: usize | a <= hay.len() },
-    ) -> Option<{ m: Match | m.end <= hay.len() }> with alloc { search(re, self, hay, at, false) }
+    ) -> Option<{ m: Match | m.end <= hay.len() }> with alloc { dfa::find(re, self, hay, at) }
 }
 
 impl Threads {
@@ -148,7 +176,7 @@ fn is_word(b: u8) -> bool with {} {
 /// there's none, or if no needle a match must hold is ahead. `needle` is
 /// where one was last found, so that it's looked for again only once the
 /// search is past it.
-fn next_start(
+pub fn next_start(
     re: &Regex,
     hay: &[u8],
     pos: { p: usize | p <= hay.len() },
