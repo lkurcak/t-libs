@@ -1,0 +1,230 @@
+//! The Pike VM: every thread of the NFA run at once, a byte at a time, so a
+//! search takes time linear in the haystack, the program's length times
+//! the haystack's at most.
+//!
+//! The threads at a place are in the order they're preferred, as a
+//! backtracking search would try them, so the first match found is the
+//! one Perl's and Rust's regexes find, the leftmost and, of those, the one
+//! the pattern prefers. A thread that reaches the match drops every thread
+//! after it; those before it may go on to a match they prefer, which
+//! replaces it.
+
+use alloc::list::List;
+use core::mem::{replace, swap};
+use crate::{Match, Regex};
+use crate::compile::{Inst, Nfa, Prog};
+use crate::parse::Look;
+
+/// A thread: the instruction it's at, and where its match started.
+#[derive(Copy, Discard)]
+struct Thread<P, S> { pc: P, start: S }
+
+/// The threads at the place `at`: each instruction at most once, in the
+/// order they're preferred. `items` has every instruction `on` says, those
+/// that take no byte too, so that clearing it clears `on`.
+#[derive(Discard)]
+struct Threads {
+    at: usize,
+    on: List<bool>,
+    items: List<Thread<{ p: usize | p < on.len() }, { s: usize | s <= at }>>,
+    stack: List<Thread<{ p: usize | p < on.len() }, { s: usize | s <= at }>>,
+}
+
+/// What a place is next to, for `^`, `$`, `\b` and `\B`.
+#[derive(Copy, Discard)]
+struct Here { start: bool, end: bool, word_before: bool, word_after: bool }
+
+/// What a search needs besides the regex and the haystack, kept from one
+/// search to the next: `Regex::find_at` makes one for each.
+#[derive(Discard, Send, Sync)]
+export struct Cache { a: List<bool>, b: List<bool> }
+
+impl Cache {
+    /// A cache for any regex: it grows to what each needs.
+    export fn new() -> Cache { Cache { a: List::new(), b: List::new() } }
+
+    /// `re.is_match(hay)`, with what this cache keeps from the last search,
+    /// so it allocates less.
+    export fn is_match(&mut self, re: &Regex, hay: &[u8]) -> bool with alloc {
+        search(&re.nfa, self, hay, 0, true).is_some()
+    }
+
+    /// `re.find_at(hay, at)`, with what this cache keeps from the last
+    /// search, so it allocates less.
+    export fn find_at(
+        &mut self,
+        re: &Regex,
+        hay: &[u8],
+        at: { a: usize | a <= hay.len() },
+    ) -> Option<{ m: Match | m.end <= hay.len() }> with alloc {
+        search(&re.nfa, self, hay, at, false)
+    }
+}
+
+impl Threads {
+    /// How many instructions there are.
+    #[measure]
+    fn size(&self) -> usize { self.on.len() }
+
+    /// Empties it, to be the threads at `at`, which isn't before where
+    /// it was.
+    fn clear(&mut self, at: { a: usize | a >= self.at })
+    with {}
+    ensures
+        self.size() == old(self.size()),
+        self.at == at,
+    {
+        for t in self.items.iter() {
+            self.on.set(t.pc, false);
+        }
+        self.items.clear();
+        self.stack.clear();
+        self.at = at;
+    }
+
+    /// Adds a thread at `pc` that started at `start`, and every thread it
+    /// leads to without taking a byte, in the order they're preferred.
+    fn add(
+        &mut self,
+        prog: { q: &Prog | q.insts.len() == self.size() },
+        pc: { p: usize | p < self.size() },
+        start: { s: usize | s <= self.at },
+        here: Here,
+    ) with alloc ensures self.size() == old(self.size()), self.at == old(self.at) {
+        self.stack.push(Thread { pc, start });
+        while let Some(t) = self.stack.pop() invariant self.size() == old(self.size())
+            && self.at == old(self.at)
+            && prog.insts.len() == self.size()
+        {
+            if self.on[t.pc] {
+                continue;
+            }
+            self.on.set(t.pc, true);
+            self.items.push(t);
+            match &prog.insts[t.pc] {
+                Inst::Split(x, y) => {
+                    // `y` second, so `x`, and all it leads to, comes first.
+                    self.stack.push(Thread { pc: *y, start: t.start });
+                    self.stack.push(Thread { pc: *x, start: t.start });
+                },
+                Inst::Look(l, x) => {
+                    if holds(*l, here) {
+                        self.stack.push(Thread { pc: *x, start: t.start });
+                    }
+                },
+                Inst::Match | Inst::Range(_, _, _) | Inst::Ranges(_) => {},
+            }
+        }
+    }
+}
+
+/// Whether the place `here` is where `l` says.
+fn holds(l: Look, here: Here) -> bool with {} {
+    match l {
+        Look::Start => here.start,
+        Look::End => here.end,
+        Look::Word => here.word_before != here.word_after,
+        Look::NotWord => here.word_before == here.word_after,
+    }
+}
+
+/// What the place `at` of `hay` is next to.
+fn here(hay: &[u8], at: { a: usize | a <= hay.len() }) -> Here with {} {
+    Here {
+        start: at == 0,
+        end: at == hay.len(),
+        word_before: at > 0 && is_word(hay[at - 1]),
+        word_after: at < hay.len() && is_word(hay[at]),
+    }
+}
+
+/// Whether `b` is a byte of words, `\w`'s: ASCII's letters and digits,
+/// and `_`.
+fn is_word(b: u8) -> bool with {} {
+    (b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || b == b'_' || (b >= b'a' && b <= b'z')
+}
+
+/// The first match of `nfa` in `hay` that starts at `at` or after, the
+/// leftmost and the one the pattern prefers; or, if `earliest`, the
+/// first found, which ends first, and may not be that one.
+pub fn search(
+    nfa: &Nfa,
+    cache: &mut Cache,
+    hay: &[u8],
+    at: { a: usize | a <= hay.len() },
+    earliest: bool,
+) -> Option<{ m: Match | m.end <= hay.len() }> with alloc {
+    let prog = &nfa.prog;
+    let n = prog.insts.len();
+    // The cache's lists, all `false`, if they're as long as this needs.
+    let a = replace(&mut cache.a, List::new());
+    let b = replace(&mut cache.b, List::new());
+    let a = if a.len() == n { a } else { List::filled(n, false) };
+    let b = if b.len() == n { b } else { List::filled(n, false) };
+    let mut cur = Threads { at, on: a, items: List::new(), stack: List::new() };
+    let mut next = Threads { at, on: b, items: List::new(), stack: List::new() };
+    let mut found: Option<{ m: Match | m.end <= hay.len() }> = None;
+    let mut pos = at;
+    loop invariant cur.size() == n
+        && next.size() == n
+        && cur.at == pos
+        && next.at <= pos
+        && pos <= hay.len()
+        && n == prog.insts.len()
+    {
+        if found.is_none() {
+            // A new thread, the least preferred, as it starts last.
+            cur.add(prog, nfa.start, pos, here(hay, pos));
+        } else if cur.items.is_empty() {
+            break;
+        }
+        if pos == hay.len() {
+            for t in cur.items.iter() {
+                if let Inst::Match = &prog.insts[t.pc] {
+                    found = Some(Match { start: t.start, end: pos });
+                    break;
+                }
+            }
+            break;
+        }
+        let byte = hay[pos];
+        next.clear(pos + 1);
+        let there = here(hay, pos + 1);
+        for t in cur.items.iter() {
+            match &prog.insts[t.pc] {
+                Inst::Match => {
+                    found = Some(Match { start: t.start, end: pos });
+                    break;
+                },
+                Inst::Range(lo, hi, x) => {
+                    if *lo <= byte && byte <= *hi {
+                        next.add(prog, *x, t.start, there);
+                    }
+                },
+                Inst::Ranges(ts) => {
+                    for r in ts.iter() {
+                        if r.lo <= byte && byte <= r.hi {
+                            next.add(prog, r.next, t.start, there);
+                        }
+                    }
+                },
+                Inst::Split(_, _) | Inst::Look(_, _) => {},
+            }
+        }
+        if earliest && found.is_some() {
+            break;
+        }
+        swap(&mut cur, &mut next);
+        pos = pos + 1;
+    }
+    // Back to the cache, all `false` again.
+    let cur_at = cur.at;
+    cur.clear(cur_at);
+    let next_at = next.at;
+    next.clear(next_at);
+    let Threads { at: _, on: a, items: _, stack: _ } = cur;
+    let Threads { at: _, on: b, items: _, stack: _ } = next;
+    cache.a = a;
+    cache.b = b;
+    found
+}

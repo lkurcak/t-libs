@@ -16,7 +16,7 @@ Written against `t` 0.40.0; updated for 0.41.0, 0.42.0 and 0.43.0; the
 grid's entries against 0.67.0, updated to 0.70.0; the heap's and the
 graph's against 0.74.0, updated to 0.75.0; `rand`'s and `term`'s against
 0.77.0; `matrix`'s and `nn`'s against 0.116.0, for MNIST (t-mnist); `cuda`'s against
-0.121.0; `nn_gpu`'s against 0.123.0.
+0.121.0; `nn_gpu`'s against 0.123.0; `regex`'s against 0.144.0.
 
 ## Looking up `String` keys by `&str` — unsure
 
@@ -842,3 +842,94 @@ missed: the first of a pool's ties for the last, a mean's `v / n` for `v *
 (1 / n)` (the same while `n`, 64, was a power of two), and a ReLU's `-0.0`
 for `0.0`. The tests now pool values chosen to tie, mean 7 by 7 images,
 and compare a ReLU's output; each of the three fails them.
+
+## Regular expressions — against 0.144.0
+
+`regex`, on bytes, for a grep of T's (t-lang's `backlog/grep.md`): a
+parser, char classes split into UTF-8's byte sequences, an NFA compiled
+back to front, and a Pike VM. Each index into the program and into the
+haystack is proved, and nothing in it says `with panic`.
+
+### An NFA whose every edge is an instruction — works
+
+`Prog { insts: List<Inst<{ t: usize | t < insts.len() }>> }` is the graph's
+shape, and it held a whole compiler. Compiled back to front, whatever an
+instruction goes on to is there before it; a loop's `Split` goes in as
+`Split(k, k)` and is made what it is with `set` once its body is. The
+recursive `node`, which `ensures self.len() >= old(self.len())`, keeps
+every index it was given good. The VM's lists of threads,
+`List<Thread<{ p: usize | p < on.len() }, { s: usize | s <= at }>>`, prove
+each `insts[pc]`, and that a match starts before it ends, with no check.
+Splitting a class into UTF-8's sequences, `/` and `%` by constants, checked
+as written: a `top > lo` put in for the checker wasn't needed.
+
+Every one of 160,000 random patterns, on random haystacks with bytes that
+aren't UTF-8 among them, matches where Rust's `regex` does
+(`regex/tests/differential/`). The two bugs there were were found first by
+the tests, and neither was T's: `x*` where `x` can match nothing is
+`(x+)?`, as Rust compiles it, or a thread that went round the loop taking
+nothing is preferred to one that takes something; and the size limit was
+looked at before each node only, so the last copy of `(a{1000}){1000}`
+went past it.
+
+### A local can't hold indices into what `&mut self` lends — by design
+
+A class's `Ranges` goes on to a chain of instructions for each of its
+sequences, made first. A list of the transitions to put in it, built as the
+chains are, is refused: "the refinement of a `mut` variable can't name a
+measure of what's behind `&mut` `self`, which can change". So the `Ranges`
+goes in first, with no transitions, and each is added to it in place
+(`add_trans`), as the graph's `add_edge` adds an edge: the struct's
+refinement is the one proved again at each `push`.
+
+### A list's refinement, once it's empty — gap
+
+```rust,ignore
+struct T { at: usize, items: List<{ s: usize | s <= at }> }
+
+fn reset(t: &mut T, at: usize) {
+    t.items.clear();
+    t.at = at; // error: can't prove `s <= at` for field `items` of `T`
+}
+```
+
+`clear` ensures `len() == 0`, but what's proved of the list's values again
+isn't proved of none. So `Threads::clear` takes an `at` no less than it
+had, as a search goes forward, and each search makes its lists of threads
+anew, growing their buffers again, where a `Cache` would have kept them:
+it keeps only the flags of which instructions are in them, as long as the
+program.
+
+### A measure of another module is a name — by design (step 21)
+
+`Prog::len` is `self.insts.len()`, in `compile`. In `vm`, `prog.len()` and
+`prog.insts.len()` aren't known to be equal, though `insts` is `pub`, as a
+measure that reads a field is opaque outside its module. So `vm` names
+`prog.insts.len()` throughout, and `Nfa`'s `start` is refined by it.
+
+### A slice's length and one more — gap
+
+`i + 1` of an `i <= hay.len()` may overflow as far as the checker knows:
+nothing says a slice is shorter than the greatest `usize`, as Rust's are
+at most `isize::MAX` bytes. The search steps on only while `pos <
+hay.len()`, and takes the end apart. `nn`'s `A sum in a measure` is the
+same want.
+
+### `to_digit` says nothing of what it gives — gap
+
+`c.to_digit(10)` is an `Option<u32>` with no `d < 10` in it, so `n * 10 +
+d` may overflow; the parser has its own `digit`, an `Option<{ d: u32 | d <
+16 }>`. core's could say `d < radix`.
+
+### No sort — gap
+
+A class's ranges are put in order by an insertion sort of `class.t`'s own:
+neither core's slices nor alloc's lists sort.
+
+### Speed — unsure
+
+Line by line, `Cache::is_match` on each of 92,000 lines (3.6 MB of
+t-lang's Rust), compiled with `--release`: 90 to 140 ms, where `grep -cP`
+takes 4 to 5 and Python's `re` 30 to 90, every count the same. It has no
+literal to skip to and keeps a list of threads at each byte: the
+algorithm's, which the grep's timing step looks at, more than T's.
