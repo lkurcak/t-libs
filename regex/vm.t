@@ -18,7 +18,7 @@ use crate::compile::{Inst, Prog};
 use crate::parse::Look;
 
 /// A thread: the instruction it's at, and where its match started.
-#[derive(Copy, Discard)]
+#[derive(Copy, Discard, Send, Sync)]
 struct Thread<P, S> { pc: P, start: S }
 
 /// The threads at the place `at`: each instruction at most once, in the
@@ -39,11 +39,15 @@ struct Here { start: bool, end: bool, word_before: bool, word_after: bool }
 /// What a search needs besides the regex and the haystack, kept from one
 /// search to the next: the lazy DFAs of the last regex searched for, one
 /// to find where a match ends and one, of the pattern reversed, where it
-/// starts, and the VM's lists.
+/// starts, and the VM's lists, emptied, to keep their buffers.
 #[derive(Discard, Send, Sync)]
 export struct Cache {
     a: List<bool>,
     b: List<bool>,
+    items_a: List<Thread<usize, usize>>,
+    stack_a: List<Thread<usize, usize>>,
+    items_b: List<Thread<usize, usize>>,
+    stack_b: List<Thread<usize, usize>>,
     pub fwd: Dfa,
     pub rev: Dfa,
     /// The words each DFA's states may take before they're cleared.
@@ -65,6 +69,10 @@ impl Cache {
         Cache {
             a: List::new(),
             b: List::new(),
+            items_a: List::new(),
+            stack_a: List::new(),
+            items_b: List::new(),
+            stack_b: List::new(),
             fwd: Dfa::none(),
             rev: Dfa::none(),
             full: if words > dfa::MOST { dfa::MOST } else { words },
@@ -92,14 +100,8 @@ impl Threads {
     #[measure]
     fn size(&self) -> usize { self.on.len() }
 
-    /// Empties it, to be the threads at `at`, which isn't before where
-    /// it was.
-    fn clear(&mut self, at: { a: usize | a >= self.at })
-    with {}
-    ensures
-        self.size() == old(self.size()),
-        self.at == at,
-    {
+    /// Empties it, to be the threads at `at`.
+    fn clear(&mut self, at: usize) with {} ensures self.size() == old(self.size()), self.at == at {
         for t in self.items.iter() {
             self.on.set(t.pc, false);
         }
@@ -237,8 +239,18 @@ pub fn search(
     let b = replace(&mut cache.b, List::new());
     let a = if a.len() == n { a } else { List::filled(n, false) };
     let b = if b.len() == n { b } else { List::filled(n, false) };
-    let mut cur = Threads { at, on: a, items: List::new(), stack: List::new() };
-    let mut next = Threads { at, on: b, items: List::new(), stack: List::new() };
+    // And its lists of threads, emptied: none is of a place or an
+    // instruction it isn't.
+    let mut items_a = replace(&mut cache.items_a, List::new());
+    let mut stack_a = replace(&mut cache.stack_a, List::new());
+    let mut items_b = replace(&mut cache.items_b, List::new());
+    let mut stack_b = replace(&mut cache.stack_b, List::new());
+    items_a.clear();
+    stack_a.clear();
+    items_b.clear();
+    stack_b.clear();
+    let mut cur = Threads { at, on: a, items: items_a, stack: stack_a };
+    let mut next = Threads { at, on: b, items: items_b, stack: stack_b };
     let mut found: Option<{ m: Match | m.end <= hay.len() }> = None;
     let mut pos = at;
     let mut needle: Option<usize> = None;
@@ -301,14 +313,16 @@ pub fn search(
         swap(&mut cur, &mut next);
         pos = pos + 1;
     }
-    // Back to the cache, all `false` again.
-    let cur_at = cur.at;
-    cur.clear(cur_at);
-    let next_at = next.at;
-    next.clear(next_at);
-    let Threads { at: _, on: a, items: _, stack: _ } = cur;
-    let Threads { at: _, on: b, items: _, stack: _ } = next;
+    // Back to the cache, all `false` again, with the lists.
+    cur.clear(0);
+    next.clear(0);
+    let Threads { at: _, on: a, items: items_a, stack: stack_a } = cur;
+    let Threads { at: _, on: b, items: items_b, stack: stack_b } = next;
     cache.a = a;
     cache.b = b;
+    cache.items_a = items_a;
+    cache.stack_a = stack_a;
+    cache.items_b = items_b;
+    cache.stack_b = stack_b;
     found
 }
