@@ -82,20 +82,7 @@ impl Class {
 
     /// Its spans in order, those that overlap or touch made one.
     pub fn canon(&mut self) with alloc {
-        // Insertion sort, by where each starts: a pattern's classes have
-        // few spans.
-        let n = self.spans.len();
-        let mut i: usize = 1;
-        while i < n invariant n == self.spans.len() {
-            let mut j = i;
-            while j > 0 && self.spans[j - 1].lo > self.spans[j].lo invariant n == self.spans.len()
-                && j < n
-            {
-                self.spans.swap(j - 1, j);
-                j = j - 1;
-            }
-            i = i + 1;
-        }
+        self.spans.sort_by_key(|s| s.lo);
         let mut out: List<Span> = List::new();
         for s in self.spans.iter() {
             let s = *s;

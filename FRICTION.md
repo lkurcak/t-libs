@@ -927,10 +927,11 @@ same want.
 d` may overflow; the parser has its own `digit`, an `Option<{ d: u32 | d <
 16 }>`. core's could say `d < radix`.
 
-### No sort — gap
+### No sort — fixed in 0.148.0
 
-A class's ranges are put in order by an insertion sort of `class.t`'s own:
-neither core's slices nor alloc's lists sort.
+A class's ranges were put in order by an insertion sort of `class.t`'s own,
+as neither core's slices nor alloc's lists sorted. Both do now, and it's
+`self.spans.sort_by_key(|s| s.lo)`.
 
 ### Speed — works, with literals
 
