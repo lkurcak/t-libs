@@ -2,12 +2,14 @@
 //! added, each with a value of type `N`, and edges from one node to
 //! another, each with a value of type `E`.
 //!
-//! ```text
+//! ```
+//! use graph::Graph;
+//!
 //! let mut g = Graph::new();
 //! let a = g.add_node("a");
 //! let b = g.add_node("b");
 //! g.add_edge(a, b, 5);
-//! g.distances(a, |w| *w)   // [Some(0), Some(5)]
+//! assert_eq(g.distances(a, |w| *w).as_slice(), [Some(0), Some(5)].as_slice());
 //! ```
 //!
 //! A node's number is less than `node_count()`, which the checker proves

@@ -34,6 +34,9 @@ variables.
 
 - `hashmap/lib.t` is the package's root (`Map`), `hashmap/hash.t` the
   `hash` module (`Hash`, `Hasher`, `Probe`).
+- A code block in a doc comment is an example, which `t test hashmap/lib.t` runs, or only checks
+  if its `main` takes the `Os`, as `cuda`'s does, which CI has no GPU for (t-lang's
+  `docs/144-examples.md`). What isn't to be run is ```` ```text ````.
 - `tests/run.sh` runs what CI runs, for every package; each package's
   `tests/lib.t` is a dependent package of `#[test]`s (`t test
   hashmap/tests/lib.t`).

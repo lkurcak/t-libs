@@ -2,13 +2,32 @@
 //! forward pass and its backward one written out, and models made of
 //! them as types.
 //!
-//! ```text
+//! ```
+//! use matrix::Matrix;
+//! use nn::dense::{Linear, Relu};
+//! use nn::loss::softmax_cross_entropy;
+//! use nn::{Layer, Seq};
+//! use rand::Rng;
+//!
 //! let mut rng = Rng::new(1);
-//! let mut net = Seq::new(Linear::new(784, 128, &mut rng), Seq::new(Relu::new(128), Linear::new(128, 10, &mut rng)));
-//! let logits = net.forward(x);                       // x: a batch, a row each, 784 wide
-//! let (loss, dz) = softmax_cross_entropy(&logits, labels);
-//! net.backward(dz);                                  // adds up each weight's gradient
-//! net.step(0.1);                                     // and takes a step down it
+//! let hidden = Seq::new(Linear::new(2, 8, &mut rng), Relu::new(8));
+//! let mut net = Seq::new(hidden, Linear::new(8, 2, &mut rng));
+//!
+//! // A batch of two examples, a row each, and which class each is of.
+//! let mut x: Matrix<f32> = Matrix::zeros(2, 2);
+//! x.set(0, 0, 1.0);
+//! x.set(1, 1, 1.0);
+//! let labels = [0u8, 1];
+//!
+//! let mut losses = [0.0f32; 20];
+//! for loss in losses.as_mut_slice() {
+//!     let logits = net.forward(x.copy());
+//!     let (now, dz) = softmax_cross_entropy(&logits, labels.as_slice());
+//!     net.backward(dz); // adds up each weight's gradient
+//!     net.step(0.1);    // and takes a step down it
+//!     *loss = now;
+//! }
+//! assert(losses[19] < losses[0]);
 //! ```
 //!
 //! A layer takes a batch, a `Matrix` of a row per example, and its

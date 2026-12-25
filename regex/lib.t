@@ -1,9 +1,12 @@
 //! Regular expressions, matched on bytes.
 //!
-//! ```text
+//! ```
+//! use regex::Regex;
+//!
 //! let re = Regex::new("fn [a-z_]+\\(").unwrap();
-//! re.find(b"pub fn main() {}")   // Some(Match { start: 4, end: 12 })
-//! re.is_match(b"let x = 1;")     // false
+//! let m = re.find(b"pub fn main() {}").unwrap();
+//! assert_eq(&(m.start, m.end), &(4, 12));
+//! assert(!re.is_match(b"let x = 1;"));
 //! ```
 //!
 //! A haystack is bytes, which needn't be UTF-8: a char of the pattern, `.`

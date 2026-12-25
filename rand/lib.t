@@ -1,11 +1,16 @@
 //! Numbers that look random: SplitMix64, from a seed, so the same seed
 //! gives the same numbers.
 //!
-//! ```text
-//! let mut rng = Rng::new(os.entropy.u64()?);   // or a seed of your own
-//! rng.below(6)                                 // 0 to 5, each as likely
-//! rng.chance(25)                               // true a quarter of the time
-//! rng.shuffle(l.as_mut_slice())                // l in a random order
+//! ```
+//! use rand::Rng;
+//!
+//! let mut rng = Rng::new(1); // or of `os.entropy.u64()?`
+//! let die = rng.below(6);    // 0 to 5, each as likely
+//! assert(die < 6);
+//! let _ = rng.chance(25); // true a quarter of the time
+//! let mut l = [1u8, 2, 3];
+//! rng.shuffle(l.as_mut_slice());
+//! assert_eq(&Rng::new(7).u64(), &Rng::new(7).u64());
 //! ```
 //!
 //! SplitMix64 is quick, and good enough for games and tests, but it's not
