@@ -1,10 +1,16 @@
 //! A grid: a value in each cell of a rectangle `width` cells wide and
 //! `height` high, stored row by row.
 //!
-//! ```text
-//! let Some(mut g) = Grid::new(3, 2, 0) else { .. };   // 3 wide, 2 high
-//! g.set(2, 1, 7);                                   // column 2 of row 1
-//! g.get(2, 1)                                       // &7
+//! ```
+//! use grid::Grid;
+//!
+//! let mut g = Grid::new(3, 2, 0u8).unwrap(); // 3 wide, 2 high
+//! assert_eq(&g.at(2, 1), &Some(&0));         // column 2 of row 1
+//! assert_eq(&g.at(3, 1), &None);
+//! if g.width() == 3 && g.height() == 2 {
+//!     g.set(2, 1, 7);
+//!     assert_eq(g.get(2, 1), &7);
+//! }
 //! ```
 //!
 //! The cell in column `x` of row `y` is at `y * width + x`. The checker

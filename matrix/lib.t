@@ -2,10 +2,15 @@
 //! neural network needs: `mul` (`a b`), `mul_tn` (`aᵀ b`) and `mul_nt`
 //! (`a bᵀ`).
 //!
-//! ```text
-//! let mut a: Matrix<f32> = Matrix::zeros(2, 3);   // 2 rows of 3
-//! a.set(1, 2, 5.0);                               // row 1, column 2
-//! let c = mul(&a, &b);                            // b has 3 rows: c is 2 by b.cols()
+//! ```
+//! use matrix::{Matrix, mul};
+//!
+//! let mut a: Matrix<f32> = Matrix::zeros(2, 3); // 2 rows of 3
+//! a.set(1, 2, 5.0);                             // row 1, column 2
+//! let b = Matrix::filled(3, 4, 2.0);
+//! let c = mul(&a, &b); // 2 by 4, as `b` has 3 rows
+//! assert(c.get(1, 0) == 10.0);
+//! assert(c.get(0, 0) == 0.0);
 //! ```
 //!
 //! Every element of a product is a sum in order: `c[i][j]` adds `a[i][k] *

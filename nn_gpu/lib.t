@@ -3,21 +3,42 @@
 //! out by kernels written in T (docs/114-kernels.md of t-lang), each sum in
 //! the order `nn` adds it.
 //!
-//! ```text
-//! let ctx = Context::new(Device::get(0)?)?;
-//! let module = nn_gpu::kernels(&ctx)?;
-//! let gpu = Gpu::new(&ctx, &module)?;
-//! let mut rng = Rng::new(1);                           // the same weights as nn's
-//! let l1 = Linear::new(&gpu, 784, 128, &mut rng)?;
-//! let l2 = Linear::new(&gpu, 128, 10, &mut rng)?;
-//! let mut net = Seq::new(l1, Seq::new(Relu::new(&gpu, 128)?, l2));
-//! let x = Matrix::from_host(&gpu, &batch)?;            // a row an example
-//! let y = Labels::new(&gpu, labels, 10)?;              // each less than 10
-//! let logits = net.forward(x)?;
-//! let (loss, dz) = softmax_cross_entropy(&logits, &y)?;
-//! net.learn(dz)?;                                      // each weight's gradient
-//! net.step(0.1)?;                                      // and a step down it
-//! loss.value()?                                        // waits for the GPU
+//! ```
+//! use core::io::Error as IoError;
+//! use cuda::{Context, Device, Error};
+//! use nn_gpu::dense::{Linear, Relu};
+//! use nn_gpu::loss::softmax_cross_entropy;
+//! use nn_gpu::{Gpu, Labels, Layer, Matrix, Seq};
+//! use rand::Rng;
+//! use std::Os;
+//!
+//! /// Learns once from two examples of two numbers, and gives the loss.
+//! fn learn(
+//!     batch: { m: &matrix::Matrix<f32> | m.cols() == 2 },
+//!     labels: { l: &[u8] | l.len() == batch.rows() },
+//! ) -> Result<f32, Error> {
+//!     let ctx = Context::new(Device::get(0)?)?;
+//!     let module = nn_gpu::kernels(&ctx)?;
+//!     let gpu = Gpu::new(&ctx, &module)?;
+//!     let mut rng = Rng::new(1); // the same weights as `nn`'s
+//!     let hidden = Seq::new(Linear::new(&gpu, 2, 8, &mut rng)?, Relu::new(&gpu, 8)?);
+//!     let mut net = Seq::new(hidden, Linear::new(&gpu, 8, 2, &mut rng)?);
+//!     let x = Matrix::from_host(&gpu, batch)?;
+//!     let y = Labels::new(&gpu, labels, 2)?;
+//!     let logits = net.forward(x)?;
+//!     let (loss, dz) = softmax_cross_entropy(&logits, &y)?;
+//!     net.learn(dz)?; // each weight's gradient
+//!     net.step(0.1)?; // and a step down it
+//!     loss.value()    // waits for the GPU
+//! }
+//!
+//! fn main(os: Os) -> Result<(), IoError> {
+//!     let mut out = os.stdout;
+//!     match learn(&matrix::Matrix::filled(2, 2, 1.0), &[0, 1]) {
+//!         Ok(loss) => out.line(&loss),
+//!         Err(e) => out.line(&f"no GPU: {e}"),
+//!     }
+//! }
 //! ```
 //!
 //! A matrix of this package's is in the GPU's memory, and an operation on

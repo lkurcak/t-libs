@@ -1,9 +1,11 @@
 //! A byte's place in a slice, found eight bytes at a time.
 //!
-//! ```text
-//! memchr::find(b"ab\ncd\n", 0, b'\n')      // Some(2)
-//! memchr::find2(b"Hello", 0, b'l', b'o')   // Some(2)
-//! memchr::rfind(b"ab\ncd\n", 5, b'\n')     // Some(2): the last before 5
+//! ```
+//! use memchr::{find, find2, rfind};
+//!
+//! assert_eq(&find(b"ab\ncd\n", 0, b'\n'), &Some(2));
+//! assert_eq(&find2(b"Hello", 0, b'l', b'o'), &Some(2));
+//! assert_eq(&rfind(b"ab\ncd\n", 5, b'\n'), &Some(2)); // the last before 5
 //! ```
 //!
 //! Each reads the slice as `u64`s, eight bytes in each, and tells whether a

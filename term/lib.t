@@ -1,17 +1,27 @@
 //! The terminal, for a program that takes all of it, as a game does: keys
 //! as they're pressed, and the other screen to draw on.
 //!
-//! ```text
-//! let mut raw = os.stdin.raw()?;           // keys as they're pressed
-//! let mut screen = Screen::enter(&mut os.stdout)?;
-//! loop {
-//!     screen.clear()?;
-//!     screen.out().line("q quits")?;
-//!     screen.out().flush()?;
-//!     match term::read(&mut raw, os.clock)? {
-//!         Key::Char('q') | Key::Ctrl('c') | Key::Escape => break,
-//!         Key::Up => ..,
-//!         _ => {},
+//! ```
+//! use core::io::Error;
+//! use core::num::{saturating_add, saturating_sub};
+//! use std::Os;
+//! use term::{Key, Screen};
+//!
+//! fn main(os: Os) -> Result<(), Error> {
+//!     let (mut input, mut out) = (os.stdin, os.stdout);
+//!     let mut raw = input.raw()?; // keys as they're pressed
+//!     let mut screen = Screen::enter(&mut out)?;
+//!     let mut row = 0u8;
+//!     loop {
+//!         screen.clear()?;
+//!         screen.out().line(&f"row {row}: up and down, and q quits")?;
+//!         screen.out().flush()?;
+//!         match term::read(&mut raw, os.clock)? {
+//!             Key::Char('q') | Key::Ctrl('c') | Key::Escape => return Ok(()),
+//!             Key::Up => row = saturating_sub(row, 1),
+//!             Key::Down => row = saturating_add(row, 1),
+//!             _ => {},
+//!         }
 //!     }
 //! }
 //! ```

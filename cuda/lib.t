@@ -1,18 +1,37 @@
 //! The GPU, through CUDA's driver API, `libcuda`: devices, contexts,
 //! kernels loaded from PTX, buffers of the GPU's memory, and launches.
 //!
-//! ```text
-//! #[kernel]
-//! fn add(_: usize, c: &mut f32, a: &f32, b: &f32) with {} { *c = *a + *b; }
+//! ```
+//! use core::io::Error as IoError;
+//! use cuda::{Buffer, Context, Device, Error, Module};
+//! use std::Os;
 //!
-//! let ctx = Context::new(Device::get(0)?)?;
-//! let module = Module::load(&ctx, core::gpu::ptx())?; // the package's kernels
-//! let add = module.function(c"add")?;
-//! let a = Buffer::from_slice(&ctx, xs)?;              // copies of the host's values
-//! let b = Buffer::from_slice(&ctx, ys)?;
-//! let mut c: Buffer<f32> = Buffer::zeros(&ctx, n)?;
-//! add.run(n, &[c.write(), a.read(), b.read()])?;      // a thread for each of `n`
-//! c.copy_to(out)?;                                    // waits for the kernel
+//! /// `c = a + b`: a thread for each element, which has its own.
+//! #[kernel]
+//! fn add(_: usize, c: &mut f32, a: &f32, b: &f32) with {} {
+//!     *c = *a + *b;
+//! }
+//!
+//! fn sums(xs: &[f32; 4], ys: &[f32; 4]) -> Result<[f32; 4], Error> {
+//!     let ctx = Context::new(Device::get(0)?)?;
+//!     let module = Module::load(&ctx, core::gpu::ptx())?; // this package's kernels
+//!     let add = module.function(c"add")?;
+//!     let a = Buffer::from_slice(&ctx, xs.as_slice())?; // copies of the host's values
+//!     let b = Buffer::from_slice(&ctx, ys.as_slice())?;
+//!     let mut c: Buffer<f32> = Buffer::zeros(&ctx, 4)?;
+//!     add.run(4, &[c.write(), a.read(), b.read()])?;
+//!     let mut out = [0.0; 4];
+//!     c.copy_to(out.as_mut_slice())?; // waits for the kernel
+//!     Ok(out)
+//! }
+//!
+//! fn main(os: Os) -> Result<(), IoError> {
+//!     let mut out = os.stdout;
+//!     match sums(&[1.0, 2.0, 3.0, 4.0], &[0.5; 4]) {
+//!         Ok(sums) => out.line(&f"{sums:?}"),
+//!         Err(e) => out.line(&f"no GPU: {e}"),
+//!     }
+//! }
 //! ```
 //!
 //! A kernel is a function of T's, `#[kernel]`, which `t build` compiles to

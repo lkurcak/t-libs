@@ -1,14 +1,15 @@
 #!/bin/sh
 # Checks every package here, as CI does: each type-checks on its own with
-# no warnings, it's formatted, and the tests in its tests/lib.t (a
-# dependent, by path) pass. Run from anywhere; `t` must be on PATH.
+# no warnings, the examples in its doc comments work, it's formatted, and
+# the tests in its tests/lib.t (a dependent, by path) pass. Run from
+# anywhere; `t` must be on PATH.
 set -eu
 cd "$(dirname "$0")/.."
 
 for lib in */lib.t; do
     pkg=$(dirname "$lib")
     echo "== $pkg"
-    t check --deny-warnings "$lib"
+    t test --deny-warnings "$lib"
     find "$pkg" -name '*.t' -exec t fmt --check {} +
     # A program of a package's tests, as `regex`'s differential driver,
     # checks too, so it's still there to run.

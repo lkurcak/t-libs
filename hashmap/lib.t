@@ -1,9 +1,12 @@
 //! A hash map: keys, each with a value, found by the keys' hashes.
 //!
-//! ```text
+//! ```
+//! use alloc::string::String;
+//! use hashmap::Map;
+//!
 //! let mut ages: Map<String, u8> = Map::new();
 //! ages.insert(String::from("ada"), 36);
-//! ages.get("ada") // Some(&36)
+//! assert_eq(&ages.get("ada"), &Some(&36));
 //! ```
 //!
 //! A map is a list of buckets, a power of two of them, and each key is in

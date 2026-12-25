@@ -183,10 +183,10 @@ Needs `std`, for the terminal. Nothing in it panics.
 
 ## Developing
 
-`tests/run.sh` checks every package as CI does: `t check
---deny-warnings`, `t fmt --check`, and `t test` of its `tests/lib.t`, a
-dependent by path whose `#[test]`s use the package as any dependent
-would. CI installs a pinned `t`
+`tests/run.sh` checks every package as CI does: `t test
+--deny-warnings`, which runs the examples in its doc comments, `t fmt
+--check`, and `t test` of its `tests/lib.t`, a dependent by path whose
+`#[test]`s use the package as any dependent would. CI installs a pinned `t`
 release.
 
 ## Matrices and neural networks
