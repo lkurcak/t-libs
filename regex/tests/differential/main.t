@@ -6,14 +6,12 @@
 //! of the haystack that ends before `candidate` may match.
 
 use alloc::list::List;
-use alloc::string::String;
 use regex::{Cache, Options, Regex};
 
 fn main(os: std::Os) -> Result<(), std::io::Error> {
     let mut input = os.stdin;
     let mut out = os.stdout;
-    let mut text = String::new();
-    input.read_to_string(&mut text)?;
+    let text = input.read_to_string()?;
     let mut cache = Cache::new();
     for line in text.as_str().lines() {
         let mut fields = line.split(' ');
